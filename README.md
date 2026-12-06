@@ -67,7 +67,7 @@ Super3D is built on the **ToTK recomp** framework and my other Switch static rec
 
 ## How to Install
 
-1. Download the latest release archive from **GitHub Releases** (e.g., `Super3D-v0.5.0-Windows-x64.zip` on Windows, or the Linux release) and extract it to a folder — or install Super3D directly via **RecompLauncher**.
+1. Download the latest release archive from **GitHub Releases** (e.g., `Super3D-v0.5.1-Windows-x64.zip` on Windows, or the Linux release) and extract it to a folder — or install Super3D directly via **RecompLauncher**.
 2. Launch `Super3D-launcher.exe` (Windows) or the Linux AppImage.
 3. Open the **Game files** tab and select your legal dump of *Super Mario 3D World + Bowser's Fury* (`v1.0.0` or `v1.2.2`, `ExeFS` + `RomFS`) so the launcher can extract and prepare the game data and shaders.
 4. Click **Play**.

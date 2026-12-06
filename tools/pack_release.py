@@ -547,7 +547,17 @@ def main():
         shutil.rmtree(folder)
     exe = f"{GAME}.exe" if WIN else GAME
     lib_name = f"{GAME.lower()}_game.dll" if WIN else f"lib{GAME.lower()}_game.so"
-    program = [exe] + (["libc++.dll", "libunwind.dll", "renhdrum.dll"] if WIN else [])
+    runtime_dlls = []
+    if WIN:
+        # Match the C++ runtime DLLs that the built executable actually imports
+        # (llvm-mingw uses libc++/libunwind; MSYS2 UCRT64 uses libstdc++/libgcc_s_seh/libwinpthread).
+        exe_data = open(os.path.join(a.build, exe), "rb").read().lower()
+        if b"libstdc++-6.dll" in exe_data:
+            runtime_dlls = ["libstdc++-6.dll", "libgcc_s_seh-1.dll", "libwinpthread-1.dll"]
+        else:
+            runtime_dlls = ["libc++.dll", "libunwind.dll"]
+        runtime_dlls.append("renhdrum.dll")
+    program = [exe] + runtime_dlls
     for f in program:
         if not os.path.isfile(os.path.join(a.build, f)):
             raise SystemExit(f"{a.build}: no {f} (a build with NX_GAME_LIBRARY=ON)")
