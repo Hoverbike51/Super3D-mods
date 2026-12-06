@@ -56,7 +56,10 @@ float render_scale_for(const Texture& texture) {
         texture.uw ? std::max(1u, uint32_t(std::lround(double(texture.width) / double(uw_factor()))))
                    : texture.width;
     const int64_t ratio_width = int64_t(base_width) * 9, ratio_height = int64_t(texture.height) * 16;
-    const int64_t tol = std::max<int64_t>(16, int64_t(texture.height) / 4);
+    // Dynamic-resolution and padded scene targets (e.g. SM3DW's 1584x936 / 792x468 / 396x234) sit slightly off
+    // exact 16:9 (~1.69 vs 1.78). Allow ~9% tolerance around 16:9 so they still count as wide scene targets and don't
+    // fall into shadow_depth scaling while keeping 1:1 and 2:1 shadow maps excluded.
+    const int64_t tol = std::max<int64_t>(16, (int64_t(texture.height) * 3) / 2);
     const bool wide = texture.uw || std::abs(ratio_width - ratio_height) <= tol;
     const bool is_wonder = nx::game::kInfo.program_id == 0x010015100B514000ull;
     // Wonder's D24 shadow maps (NVN format 0x32) are square and track the guest's dynamic scene size
