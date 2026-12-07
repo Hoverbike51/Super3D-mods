@@ -151,6 +151,7 @@ float g_alpha = 1.0f;
 uint32_t g_logic_tick = 1;
 uint64_t g_last_scene = 0;
 uint64_t g_last_ticked_kit = 0;
+bool g_interp_was_enabled = false;
 
 uint64_t g_prev_ns = 0;
 uint64_t g_accum_ns = 0;
@@ -495,11 +496,11 @@ bool high_fps_interp_enabled() {
 void hook_proc_frame(CPU& c) {
     const uint64_t now = plat::monotonic_ns();
     if (!high_fps_interp_enabled()) {
-        if (g_last_scene) {
+        if (g_interp_was_enabled) {
             camera_reset();
             models_reset();
-            g_last_scene = 0;
             g_last_ticked_kit = 0;
+            g_interp_was_enabled = false;
         }
         g_run_calc = true;
         g_alpha = 1.0f;
@@ -546,6 +547,7 @@ void hook_proc_frame(CPU& c) {
         }
         return;
     }
+    g_interp_was_enabled = true;
 
     if (!g_prev_ns) {
         g_prev_ns = now;
@@ -749,17 +751,19 @@ float g_bf_pending_dpitch = 0.0f;
 
 void apply_bf_cam_deltas(uint64_t bf_cam, float dyaw, float dpitch) {
     float yaw = ld<float>(bf_cam + 0x1b8) + dyaw;
-    while (yaw >= 180.0f) yaw -= 360.0f;
-    while (yaw < -180.0f) yaw += 360.0f;
+    while (yaw >= 360.0f) yaw -= 360.0f;
+    while (yaw < 0.0f) yaw += 360.0f;
     st<float>(bf_cam + 0x1b8, yaw);
     st<float>(bf_cam + 0x1bc, yaw);
     st<float>(bf_cam + 0x1e4, 0.0f);
     st<uint32_t>(bf_cam + 0x220, 2);
 
     const uint64_t pitch_obj = ld<uint64_t>(bf_cam + 0x150);
+    float pitch = ld<float>(bf_cam + 0x1e0) + dpitch;
+    pitch = std::clamp(pitch, -35.0f, 75.0f);
+    st<float>(bf_cam + 0x1e0, pitch);
+    st<uint8_t>(bf_cam + 0x213, 1);
     if (pitch_obj >= 0x100000000ull) {
-        float pitch = ld<float>(pitch_obj + 0xc8) + dpitch;
-        pitch = std::clamp(pitch, -35.0f, 75.0f);
         st<float>(pitch_obj + 0xc8, pitch);
         st<float>(pitch_obj + 0xcc, pitch);
         st<float>(pitch_obj + 0xd8, pitch);
@@ -767,8 +771,6 @@ void apply_bf_cam_deltas(uint64_t bf_cam, float dyaw, float dpitch) {
         st<float>(pitch_obj + 0xe0, pitch);
         const uint64_t p_arr = ld<uint64_t>(pitch_obj + 0x90);
         if (p_arr >= 0x100000000ull) st<float>(p_arr, pitch);
-        st<float>(bf_cam + 0x1e0, pitch);
-        st<uint8_t>(bf_cam + 0x213, 1);
     }
     st<float>(bf_cam + 0x1e8, 0.0f);
 }
@@ -778,7 +780,10 @@ void record_bf_cam(uint64_t bf_cam) {
     g_bf_cam = bf_cam;
     for (uint64_t p : g_bf_cams_active)
         if (p == bf_cam) return;
-    if (g_bf_cams_active.size() < 4) g_bf_cams_active.push_back(bf_cam);
+    if (g_bf_cams_active.size() < 4) {
+        g_bf_cams_active.push_back(bf_cam);
+        log("sm3dw: bf_cam registered %llx (count=%zu)", (unsigned long long)bf_cam, g_bf_cams_active.size());
+    }
 }
 
 constexpr size_t kMaxBfNerves = 8;
@@ -1009,17 +1014,6 @@ void hook_game_system_movement(CPU& c) {
         }
         g_bf_cams_calced.clear();
         g_orig_game_system_movement(c);
-        for (int t = 1; t < g_ticks_this_frame; ++t) {
-            if (g_fn_clear_graphics && kit) {
-                const uint64_t saved_x0 = c.x[0];
-                c.x[0] = kit;
-                g_fn_clear_graphics(c);
-                c.x[0] = saved_x0;
-            }
-            c.x[0] = game_sys;
-            apply_camera_sensitivity();
-            g_orig_game_system_movement(c);
-        }
         if (g_bf_pending_dyaw != 0.0f || g_bf_pending_dpitch != 0.0f) {
             for (uint64_t b : g_bf_cams_active) {
                 bool seen = false;
@@ -1032,6 +1026,17 @@ void hook_game_system_movement(CPU& c) {
         g_bf_cams_calced.clear();
         g_bf_pending_dyaw = 0.0f;
         g_bf_pending_dpitch = 0.0f;
+        for (int t = 1; t < g_ticks_this_frame; ++t) {
+            if (g_fn_clear_graphics && kit) {
+                const uint64_t saved_x0 = c.x[0];
+                c.x[0] = kit;
+                g_fn_clear_graphics(c);
+                c.x[0] = saved_x0;
+            }
+            c.x[0] = game_sys;
+            apply_camera_sensitivity();
+            g_orig_game_system_movement(c);
+        }
         g_prof_move_ns += plat::monotonic_ns() - t_m0;
         if (kit) g_last_ticked_kit = kit;
         if (high_fps_interp_enabled() && kit) {
