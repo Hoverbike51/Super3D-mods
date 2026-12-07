@@ -347,7 +347,10 @@ void read_pad(PadState& p) {
         if (wl && now_ns < wl) p.buttons |= kLeft;
         if (wr && now_ns < wr) p.buttons |= kRight;
     }
-    if (!g_direct_mouse_camera.load(std::memory_order_relaxed) && mouse_camera_active()) {
+    if (!mouse_camera_active()) {
+        g_mouse_cam_dx.store(0, std::memory_order_relaxed);
+        g_mouse_cam_dy.store(0, std::memory_order_relaxed);
+    } else if (!g_direct_mouse_camera.load(std::memory_order_relaxed)) {
         const int dx = g_mouse_cam_dx.exchange(0, std::memory_order_relaxed);
         const int dy = g_mouse_cam_dy.exchange(0, std::memory_order_relaxed);
         if (dx != 0 || dy != 0) {
@@ -359,9 +362,6 @@ void read_pad(PadState& p) {
             p.rx = int32_t(std::clamp(int64_t(p.rx) + std::lround((float(dx) / dlen) * out_mag), int64_t(-kStickMax), int64_t(kStickMax)));
             p.ry = int32_t(std::clamp(int64_t(p.ry) + std::lround((-float(dy) / dlen) * out_mag), int64_t(-kStickMax), int64_t(kStickMax)));
         }
-    } else {
-        g_mouse_cam_dx.store(0, std::memory_order_relaxed);
-        g_mouse_cam_dy.store(0, std::memory_order_relaxed);
     }
     input_script(p);
     overlay::filter_pad(p);  // controller navigation of the menu; the game sees nothing while it is open

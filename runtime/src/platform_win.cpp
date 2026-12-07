@@ -2585,8 +2585,12 @@ void read_pad(PadState& p) {
         if (wl && now_ns < wl) p.buttons |= kLeft;
         if (wr && now_ns < wr) p.buttons |= kRight;
     }
-    if (!g_direct_mouse_camera.load(std::memory_order_relaxed) && mouse_camera_active()) {
-        const uint64_t now = monotonic_ns();
+    if (!mouse_camera_active()) {
+        hold_rx = hold_ry = 0;
+        hold_until_ns = 0;
+        g_mouse_cam_dx.store(0, std::memory_order_relaxed);
+        g_mouse_cam_dy.store(0, std::memory_order_relaxed);
+    } else if (!g_direct_mouse_camera.load(std::memory_order_relaxed)) {
         const int dx = g_mouse_cam_dx.exchange(0, std::memory_order_relaxed);
         const int dy = g_mouse_cam_dy.exchange(0, std::memory_order_relaxed);
         if (dx != 0 || dy != 0) {
@@ -2603,8 +2607,6 @@ void read_pad(PadState& p) {
     } else {
         hold_rx = hold_ry = 0;
         hold_until_ns = 0;
-        g_mouse_cam_dx.store(0, std::memory_order_relaxed);
-        g_mouse_cam_dy.store(0, std::memory_order_relaxed);
     }
 }
 
