@@ -73,6 +73,7 @@ std::atomic<bool> g_mouse_left_btn_held{false}, g_mouse_right_btn_held{false};
 std::atomic<uint64_t> g_mouse_left_pulse_until_ns{0}, g_mouse_right_pulse_until_ns{0};
 std::atomic<uint64_t> g_mouse_wheel_left_until_ns{0}, g_mouse_wheel_right_until_ns{0};
 std::atomic<uint64_t> g_mouse_item_bar_until_ns{0};
+std::atomic<bool> g_bf_item_bar_enabled{false};
 std::array<std::atomic<uint64_t>, 4> g_pending_rumble{};
 std::atomic<int> g_rumble_strength{100};  // percent
 std::array<std::atomic<int>, 4> g_pad_left_deadzone{{{16}, {16}, {16}, {16}}};
@@ -302,6 +303,11 @@ void set_direct_mouse_camera(bool enabled) {
     g_direct_mouse_camera.store(enabled, std::memory_order_relaxed);
 }
 
+void set_bf_item_bar_enabled(bool enabled) {
+    g_bf_item_bar_enabled.store(enabled, std::memory_order_relaxed);
+    if (!enabled) g_mouse_item_bar_until_ns.store(0, std::memory_order_relaxed);
+}
+
 bool take_mouse_camera_delta(int& dx, int& dy, float& sensitivity) {
     if (!mouse_camera_active()) {
         g_mouse_cam_dx.store(0, std::memory_order_relaxed);
@@ -356,11 +362,13 @@ void read_pad(PadState& p) {
         if (dx != 0 || dy != 0) {
             const float sens = float(std::clamp(g_mouse_sensitivity.load(std::memory_order_relaxed), 10, 500)) / 100.0f;
             const float dlen = std::sqrt(float(dx) * float(dx) + float(dy) * float(dy));
-            const float scale = (float(kStickMax) / 2.5f) * sens;
-            constexpr float kMinStick = float(kStickMax) * 0.45f;
-            const float out_mag = std::min(float(kStickMax), kMinStick + dlen * scale);
-            p.rx = int32_t(std::clamp(int64_t(p.rx) + std::lround((float(dx) / dlen) * out_mag), int64_t(-kStickMax), int64_t(kStickMax)));
-            p.ry = int32_t(std::clamp(int64_t(p.ry) + std::lround((-float(dy) / dlen) * out_mag), int64_t(-kStickMax), int64_t(kStickMax)));
+            if (dlen >= 2.0f) {
+                const float scale = (float(kStickMax) / 32.0f) * sens;
+                constexpr float kMinStick = float(kStickMax) * 0.12f;
+                const float out_mag = std::min(float(kStickMax), kMinStick + dlen * scale);
+                p.rx = int32_t(std::clamp(int64_t(p.rx) + std::lround((float(dx) / dlen) * out_mag), int64_t(-kStickMax), int64_t(kStickMax)));
+                p.ry = int32_t(std::clamp(int64_t(p.ry) + std::lround((-float(dy) / dlen) * out_mag), int64_t(-kStickMax), int64_t(kStickMax)));
+            }
         }
     }
     input_script(p);
@@ -675,7 +683,8 @@ bool handle_event(const SDL_Event& e) {
                     if (down) {
                         const uint64_t now_ns = SDL_GetTicksNS();
                         g_mouse_right_pulse_until_ns.store(now_ns + 40'000'000ull, std::memory_order_relaxed);
-                        if (g_mouse_right_action.load(std::memory_order_relaxed) == 2) {
+                        if (g_mouse_right_action.load(std::memory_order_relaxed) == 2 &&
+                            g_bf_item_bar_enabled.load(std::memory_order_relaxed)) {
                             const uint64_t cur = g_mouse_item_bar_until_ns.load(std::memory_order_relaxed);
                             g_mouse_item_bar_until_ns.store((cur && now_ns < cur) ? 0ull : (now_ns + 8'000'000'000ull),
                                                             std::memory_order_relaxed);

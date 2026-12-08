@@ -91,6 +91,23 @@ NxGameLibBind open_library(const std::string& path, std::string& why, LibHandle*
     MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, w.data(), len);
     // Its own dependencies (libc++.dll, libunwind.dll) come from the program's folder, which Windows searches first.
     HMODULE m = LoadLibraryW(w.c_str());
+    if (!m && GetLastError() == ERROR_MOD_NOT_FOUND) {
+        // Fallback: if runtime DLLs aren't beside the exe (e.g. building from source), preload them from game-build/toolchain/bin.
+        wchar_t exe_buf[MAX_PATH]{};
+        const DWORD n = GetModuleFileNameW(nullptr, exe_buf, MAX_PATH);
+        if (n > 0 && n < MAX_PATH) {
+            std::wstring dir(exe_buf, n);
+            const size_t slash = dir.find_last_of(L"\\/");
+            if (slash != std::wstring::npos) {
+                dir.resize(slash + 1);
+                const std::wstring tc_bin = dir + L"game-build\\toolchain\\bin\\";
+                for (const wchar_t* dep : {L"libwinpthread-1.dll", L"libunwind.dll", L"libc++.dll"}) {
+                    LoadLibraryW((tc_bin + dep).c_str());
+                }
+                m = LoadLibraryW(w.c_str());
+            }
+        }
+    }
     if (!m) {
         why = "Windows could not load it (error " + std::to_string(GetLastError()) + ")";
         return nullptr;

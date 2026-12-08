@@ -110,9 +110,11 @@ struct PadState {
 void read_pad(PadState& p);  // player 1
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
 void set_direct_mouse_camera(bool enabled);
+void set_bf_item_bar_enabled(bool enabled);
 bool take_mouse_camera_delta(int& dx, int& dy, float& sensitivity);
 #else
 inline void set_direct_mouse_camera(bool) {}
+inline void set_bf_item_bar_enabled(bool) {}
 inline bool take_mouse_camera_delta(int& dx, int& dy, float& sensitivity) {
     dx = 0;
     dy = 0;

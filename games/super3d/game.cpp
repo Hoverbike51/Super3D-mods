@@ -132,6 +132,8 @@ Fn g_orig_controller_calc = nullptr;
 Fn g_orig_game_system_movement = nullptr;
 Fn g_orig_player_actor_movement = nullptr;
 Fn g_orig_camera_director_execute = nullptr;
+Fn g_orig_angle_ctrl_update = nullptr;
+uint64_t g_last_angle_ctrl_ns = 0;
 Fn g_orig_timer_nrv_countdown = nullptr;
 Fn g_orig_player_data_get_life = nullptr;
 Fn g_orig_player_data_add_life = nullptr;
@@ -643,29 +645,21 @@ void run_pre_draw_graphics(CPU& c, uint64_t kit) {
     if (prof_guest) g_prof_predraw_ns += plat::monotonic_ns() - t0;
 }
 
-void apply_direct_mouse_camera(uint64_t kit) {
+void apply_direct_mouse_camera(uint64_t ctrl) {
     int dx = 0, dy = 0;
     float sens = 1.0f;
-    if (!kit || !plat::take_mouse_camera_delta(dx, dy, sens)) return;
+    auto valid_guest_ptr = [](uint64_t p) { return p >= 0x4000000000ull && p < 0x8000000000ull && (p & 3) == 0; };
+    if (!valid_guest_ptr(ctrl) || !plat::take_mouse_camera_delta(dx, dy, sens)) return;
 
     static uint64_t s_last_log_ns = 0;
     const uint64_t now_ns = plat::monotonic_ns();
     const bool do_log = (now_ns - s_last_log_ns) >= 500'000'000ull;
 
-    const uint64_t cam_dir = ld<uint64_t>(kit + 0x28);
-    if (!cam_dir) {
-        if (do_log) { s_last_log_ns = now_ns; log("sm3dw: mouse camdx=%d dy=%d cam_dir=0", dx, dy); }
-        return;
-    }
-    const uint64_t flag_ptr = ld<uint64_t>(cam_dir + 0x48);
-    const uint8_t flag_e = flag_ptr ? ld<uint8_t>(flag_ptr + 0xe) : 0;
-    const uint64_t ctrl = ld<uint64_t>(cam_dir + 0x70);
-    const uint8_t ctrl_69 = ctrl ? ld<uint8_t>(ctrl + 0x69) : 0;
-    if (flag_e != 0 || !ctrl || ctrl_69 != 0) {
+    const uint8_t ctrl_69 = ld<uint8_t>(ctrl + 0x69);
+    if (ctrl_69 != 0) {
         if (do_log) {
             s_last_log_ns = now_ns;
-            log("sm3dw: mouse camdx=%d dy=%d skip flag_e=%u ctrl=%llx c69=%u",
-                dx, dy, flag_e, (unsigned long long)ctrl, ctrl_69);
+            log("sm3dw: mouse camdx=%d dy=%d skip c69=%u", dx, dy, ctrl_69);
         }
         return;
     }
@@ -673,7 +667,7 @@ void apply_direct_mouse_camera(uint64_t kit) {
     // Respect the game's camera inversion flags (ptr to uint8_t at +0x70 = H, +0x78 = V).
     const uint64_t inv_h_ptr = ld<uint64_t>(ctrl + 0x70);
     const uint64_t inv_v_ptr = ld<uint64_t>(ctrl + 0x78);
-    if (!inv_h_ptr || !inv_v_ptr) {
+    if (!valid_guest_ptr(inv_h_ptr) || !valid_guest_ptr(inv_v_ptr)) {
         if (do_log) {
             s_last_log_ns = now_ns;
             log("sm3dw: mouse camdx=%d dy=%d inv_h=%llx inv_v=%llx",
@@ -906,6 +900,39 @@ std::vector<uint64_t> find_bf_cam_nerve_offs() {
     return offs;
 }
 
+uint64_t find_angle_ctrl_update_off() {
+    if (!g_main_base || !g_off || !g_off->camera_lerp_ro) return 0;
+    const uint64_t target = g_off->camera_lerp_ro;
+    const uint64_t target_page = target & ~0xfffull;
+    const uint32_t target_lo = uint32_t(target & 0xfffu);
+    for (uint64_t off = 0x1000; off < 0xd00000; off += 4) {
+        const uint32_t insn = ld<uint32_t>(g_main_base + off);
+        if ((insn & 0x9f000000u) != 0x90000000u) continue;
+        int32_t imm = int32_t(((insn >> 29) & 3u) | (((insn >> 5) & 0x7ffffu) << 2));
+        if (imm & (1 << 20)) imm -= (1 << 21);
+        const uint64_t page = (off & ~0xfffull) + (int64_t(imm) << 12);
+        if (page != target_page) continue;
+        const uint32_t i2 = ld<uint32_t>(g_main_base + off + 4);
+        if ((i2 & 0xff800000u) != 0x91000000u || ((i2 >> 10) & 0xfffu) != target_lo) continue;
+        for (uint64_t back = 0x100; back <= 0x800 && back <= off; back += 4) {
+            const uint64_t p = off - back;
+            if ((ld<uint32_t>(g_main_base + p) & 0xffc003ffu) == 0xd10003ffu &&
+                ld<uint32_t>(g_main_base + p + 4) == 0x6d032bebu &&
+                ld<uint32_t>(g_main_base + p + 8) == 0x6d0423e9u &&
+                ld<uint32_t>(g_main_base + p + 12) == 0xa9056ffcu) {
+                return p;
+            }
+        }
+    }
+    return 0;
+}
+
+void hook_angle_ctrl_update(CPU& c) {
+    g_last_angle_ctrl_ns = plat::monotonic_ns();
+    if (g_bf_cams_active.empty()) apply_direct_mouse_camera(c.x[0]);
+    g_orig_angle_ctrl_update(c);
+}
+
 void hook_camera_director_execute(CPU& c) {
     const uint64_t cam_mgr = c.x[0];
     g_orig_camera_director_execute(c);
@@ -1001,7 +1028,12 @@ void hook_game_system_movement(CPU& c) {
         }
         const uint64_t t_m0 = plat::monotonic_ns();
         apply_camera_sensitivity();
-        if (!g_bf_cams_active.empty()) {
+        const bool bf_active = !g_bf_cams_active.empty();
+        plat::set_bf_item_bar_enabled(bf_active);
+        const bool direct_cam =
+            bf_active || (g_last_angle_ctrl_ns != 0 && (t_m0 - g_last_angle_ctrl_ns) < 200'000'000ull);
+        plat::set_direct_mouse_camera(direct_cam);
+        if (bf_active) {
             int dx = 0, dy = 0;
             float sens = 1.0f;
             if (plat::take_mouse_camera_delta(dx, dy, sens)) {
@@ -1009,8 +1041,6 @@ void hook_game_system_movement(CPU& c) {
                 g_bf_pending_dyaw += -float(dx) * kDegPerCount * sens;
                 g_bf_pending_dpitch += float(dy) * kDegPerCount * sens;
             }
-        } else if (kit) {
-            apply_direct_mouse_camera(kit);
         }
         g_bf_cams_calced.clear();
         g_orig_game_system_movement(c);
@@ -1490,7 +1520,7 @@ void install_high_fps_hooks() {
     }
     const bool ok4 = model_ok > 0;
     g_hooks_installed = ok1 && ok2 && ok3 && ok4;
-    plat::set_direct_mouse_camera(true);
+    plat::set_direct_mouse_camera(false);
     patch_camera_constants();
     if (g_main_base && g_off && g_off->wiiu_physics_bss) {
         st<uint8_t>(g_main_base + g_off->wiiu_physics_bss, overlay::wiiu_physics() ? 1u : 0u);
@@ -1503,6 +1533,9 @@ void install_high_fps_hooks() {
     const bool ok_bf_upd = bf_upd_off && install_hook(lm, bf_upd_off, &hook_bf_cam_update, g_orig_bf_cam_update);
     const uint64_t bf_calc_off = find_bf_cam_calc_off();
     const bool ok_bf_calc = bf_calc_off && install_hook(lm, bf_calc_off, &hook_bf_cam_calc, g_orig_bf_cam_calc);
+    const uint64_t angle_ctrl_off = find_angle_ctrl_update_off();
+    const bool ok_angle_ctrl =
+        angle_ctrl_off && install_hook(lm, angle_ctrl_off, &hook_angle_ctrl_update, g_orig_angle_ctrl_update);
     const std::vector<uint64_t> bf_nerves = find_bf_cam_nerve_offs();
     int bf_ok = 0;
     for (size_t i = 0; i < bf_nerves.size(); ++i) {
@@ -1514,10 +1547,11 @@ void install_high_fps_hooks() {
         install_hook(lm, g_off->player_data_get_life, &hook_player_data_get_life, g_orig_player_data_get_life);
     const bool ok_lf2 =
         install_hook(lm, g_off->player_data_add_life, &hook_player_data_add_life, g_orig_player_data_add_life);
-    log("sm3dw: high-fps hooks %s (v%s procFrame=%d ctrl=%d move=%d model=%d/%zu pm=%d cd=%d bf_cam=%d/%zu upd=%d@0x%llx calc=%d@0x%llx cheats=%d/%d/%d)",
+    log("sm3dw: high-fps hooks %s (v%s procFrame=%d ctrl=%d move=%d model=%d/%zu pm=%d cd=%d bf_cam=%d/%zu upd=%d@0x%llx calc=%d@0x%llx angle=%d@0x%llx cheats=%d/%d/%d)",
         g_hooks_installed ? "installed" : "FAILED", g_off->version, ok1 ? 1 : 0, ok2 ? 1 : 0, ok3 ? 1 : 0,
         model_ok, std::size(g_off->model_drawer_draws), ok_pi ? 1 : 0, ok_cd ? 1 : 0, bf_ok, bf_nerves.size(),
         ok_bf_upd ? 1 : 0, (unsigned long long)bf_upd_off, ok_bf_calc ? 1 : 0, (unsigned long long)bf_calc_off,
+        ok_angle_ctrl ? 1 : 0, (unsigned long long)angle_ctrl_off,
         ok_tm ? 1 : 0, ok_lf1 ? 1 : 0, ok_lf2 ? 1 : 0);
 }
 
