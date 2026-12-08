@@ -2900,7 +2900,9 @@ void prepare_ultrawide_layouts() {
         const fs::path data = u8(plat::data_root());
         const fs::path mods_dir = data / "mods";
         std::error_code ec;
-        if (fs::is_directory(mods_dir / mod_name / "romfs" / "LayoutData", ec)) return;
+        if (fs::is_directory(mods_dir / mod_name / "romfs" / "LayoutData", ec) &&
+            file(mods_dir / mod_name / ".uw_layout_v2"))
+            return;
         fs::path romfs = data / "game" / "romfs";
         if (!fs::is_directory(romfs, ec)) {
             std::ifstream rf(data / "game" / "romfs_path.txt");
