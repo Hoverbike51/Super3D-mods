@@ -1,6 +1,11 @@
 # Super3D
 
-A static recompilation of **Super Mario 3D World + Bowser's Fury** (`010028600EBDA000`) for PC using a native Vulkan / NVN runtime.
+[![Version](https://img.shields.io/badge/version-v0.6.0-e60012?style=flat-square)](https://github.com/vfjoo888/Super3D/releases)
+[![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux-0078d4?style=flat-square)](#supported-platforms)
+[![Graphics](https://img.shields.io/badge/graphics-Vulkan%201.3-ac162c?style=flat-square)](#requirements)
+[![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
+
+A static recompilation of **Super Mario 3D World + Bowser's Fury** (`010028600EBDA000`, `v1.0.0` & `v1.2.2`) for PC using a native Vulkan / NVN runtime.
 
 > **Disclaimer:** This repository contains **no copyrighted game assets, binaries, shaders, or keys**. You must supply your own legally dumped Nintendo Switch copy (ExeFS & RomFS).
 
@@ -16,23 +21,32 @@ A static recompilation of **Super Mario 3D World + Bowser's Fury** (`010028600EB
 
 ## Supported Platforms
 
-- **Currently Supported:** **Windows (x64)** and **Linux (x64)**, with **16:9**, **16:10**, **21:9**, and **32:9** aspect ratios.
+- **Windows (x64)** and **Linux (x64)**, supporting **16:9**, **16:10**, **21:9**, and **32:9** (including `2.39:1` / `2.40:1` cinema ultrawide).
 
 ## Built On
 
-Super3D is built on the **ToTK recomp** framework and my other Switch static recompilation project, [**SuperWonders**](https://github.com/vfjoo888/SuperWonders).
+Super3D is built on the **ToTK recomp** framework and [**SuperWonders**](https://github.com/vfjoo888/SuperWonders).
 
 ---
 
 ## Features
 
-- **Native Static Recompilation** — Translates the Switch `main` and `sdk` executables into native x86-64 code (`NX_GAME=super3d`).
-- **Vulkan Graphics Backend** — Full NVN-to-Vulkan translation with Maxwell-to-SPIR-V shader translation, GPU ASTC decoding, async pipeline compilation, and internal resolution scaling.
-- **SM3DW Renderer & Runtime Support** — Implements cubemap `2D_ARRAY` views, copied `NVNtexture` / `NVNSAMP1` sampler token tracking, `ClearTexture` & `BufferFlushMappedRange` synchronization, `nvnQueueAcquireTexture` token retention, SDK 10/11 `AudioRenderSystem` offsets, and `nn::swkbd::InlineKeyboard` / controller applet hooks.
-- **Ultrawide & 16:10 Support (16:10, 21:9 & 32:9)** — Native camera/projection scaling, widened/adjusted render targets, and automatic HUD/UI layout mods.
+### Graphics & Display
+- **Native Vulkan 1.3 Backend** — Full NVN-to-Vulkan translation with Maxwell-to-SPIR-V shader translation, GPU ASTC decoding, async pipeline compilation, and internal resolution scaling (up to **4K+** with crisp 1x bloom/blur passes).
 - **High-FPS Support (up to 240 FPS)** — Fixed 60 Hz simulation timestep with interpolated camera and skeletal animations (`30 / 60 / 72 / 80 / 90 / 120 / 144 / 240 FPS`).
+- **Ultrawide & 16:10 Support** — Native camera/projection scaling, widened render targets, cinema `2.39:1` / `2.40:1` HUD overscan, and automatic UI layout mods.
+- **HDR & Visual Enhancements** — Optional scRGB HDR output with scene grading, FSR/bilinear upscaling, FXAA, anisotropic filtering (`up to 16x`), and shadow resolution scaling (`1x / 2x / 4x`).
+
+### Controls, Camera & Online
+- **Mouse Camera & Keyboard Rebinding** — Smooth direct mouse camera control in both *3D World* and *Bowser's Fury*, customizable left/right click actions, and full keyboard movement (`WASD` / custom) + controller remapping with per-stick deadzones.
+- **Controller-Friendly Software Keyboard (`swkbd`)** — Built-in Switch-style on-screen keyboard navigable with both gamepad and mouse/keyboard, localized in 13 languages.
+- **Nextendo Online & Local Wireless (`ldn:u`)** — Online multiplayer support with automatic OAuth/NEX token refresh and online-safe cheat/speedrun guards.
+
+### Gameplay, Cheats & QoL
+- **In-Game Overlay (`F1`)** — Dear ImGui menu (`13` languages) for display, graphics, audio, controller remapping, performance metrics, and speedrun timer.
+- **Built-in Cheats & Physics Tweaks** — **Inf time**, **999 lives**, **Max green stars (380)**, **Invincibility**, **Disable Depth of Field**, **360° analog movement**, **Wii U physics**, **Camera speed**, and **FOV scale** *(automatically disabled while Nextendo Online is active)*.
 - **Profiles & Emulator Save Import** — Multiple user profiles with automatic save detection (`GameData.bin`) from Eden, Ryujinx, Ryubing, Yuzu, Sudachi, Suyu, and Citron.
-- **In-Game Overlay & Settings** — Dear ImGui settings menu (`F1` / controller shortcut) for display, aspect ratio, resolution, VSync, frame cap, audio, controller remapping, deadzones, and performance/speedrun overlays.
+- **Polished Windows Experience** — Native GUI application (no background console window), clear fatal-error dialogs, and automatic runtime DLL discovery.
 
 ---
 
@@ -67,7 +81,7 @@ Super3D is built on the **ToTK recomp** framework and my other Switch static rec
 
 ## How to Install
 
-1. Download the latest release archive from **GitHub Releases** (e.g., `Super3D-v0.5.1-Windows-x64.zip` on Windows, or the Linux release) and extract it to a folder — or install Super3D directly via **RecompLauncher**.
+1. Download the latest release archive from **GitHub Releases** (e.g., `Super3D-v0.6.0-Windows-x64.zip` on Windows, or the Linux release) and extract it to a folder — or install Super3D directly via **RecompLauncher**.
 2. Launch `Super3D-launcher.exe` (Windows) or the Linux AppImage.
 3. Open the **Game files** tab and select your legal dump of *Super Mario 3D World + Bowser's Fury* (`v1.0.0` or `v1.2.2`, `ExeFS` + `RomFS`) so the launcher can extract and prepare the game data and shaders.
 4. Click **Play**.
