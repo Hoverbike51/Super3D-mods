@@ -73,6 +73,8 @@ struct Settings {
     bool analog_360 = false;       // disable 8-way stick snapping in 3D World
     bool cheat_inf_time = false;   // freeze level timer
     bool cheat_999_lives = false;  // lock player lives at 999
+    bool cheat_max_green_stars = false;  // max out green stars allowed by the game
+    bool cheat_invincibility = false;    // prevent taking damage from enemies and hazards
     bool cheat_disable_dof = false;  // skip depth-of-field composite pass
     int vsync = 1;             // 0 On (FIFO), 1 Fast (MAILBOX, else IMMEDIATE: the default), 2 Adaptive (FIFO_RELAXED), 3 Off
     int frame_cap = 60;        // 30, 60, 72, 80, 90, 120, 144, or 240 FPS

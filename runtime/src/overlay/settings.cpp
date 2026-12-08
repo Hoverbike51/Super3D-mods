@@ -101,6 +101,8 @@ bool load_settings(const std::string& path, Settings& s) {
         else if (std::sscanf(l, "analog_360=%d", &v) == 1) s.analog_360 = v != 0;
         else if (std::sscanf(l, "cheat_inf_time=%d", &v) == 1) s.cheat_inf_time = v != 0;
         else if (std::sscanf(l, "cheat_999_lives=%d", &v) == 1) s.cheat_999_lives = v != 0;
+        else if (std::sscanf(l, "cheat_max_green_stars=%d", &v) == 1) s.cheat_max_green_stars = v != 0;
+        else if (std::sscanf(l, "cheat_invincibility=%d", &v) == 1) s.cheat_invincibility = v != 0;
         else if (std::sscanf(l, "cheat_disable_dof=%d", &v) == 1) s.cheat_disable_dof = v != 0;
         else if (std::sscanf(l, "vsync=%d", &v) == 1) s.vsync = std::clamp(v, 0, 3);
         else if (std::sscanf(l, "frame_cap=%d", &v) == 1)
@@ -178,6 +180,8 @@ void save_settings(const std::string& path, const Settings& s) {
       << "\noverlay_position=" << s.overlay_position
       << "\nspeedrun_timer=" << s.speedrun_timer << "\nspeedrun_timer_mode=" << s.speedrun_timer_mode
       << "\ncheat_inf_time=" << s.cheat_inf_time << "\ncheat_999_lives=" << s.cheat_999_lives
+      << "\ncheat_max_green_stars=" << s.cheat_max_green_stars
+      << "\ncheat_invincibility=" << s.cheat_invincibility
       << "\ncheat_disable_dof=" << s.cheat_disable_dof
       << "\nspeedrun_timer_position=" << s.speedrun_timer_position
       << "\nspeedrun_timer_size=" << s.speedrun_timer_size

@@ -137,6 +137,14 @@ uint64_t g_last_angle_ctrl_ns = 0;
 Fn g_orig_timer_nrv_countdown = nullptr;
 Fn g_orig_player_data_get_life = nullptr;
 Fn g_orig_player_data_add_life = nullptr;
+Fn g_orig_get_green_star_num = nullptr;
+Fn g_orig_calc_total_green_star_num = nullptr;
+Fn g_orig_player_try_damage = nullptr;
+Fn g_orig_player_damage_flag_set = nullptr;
+Fn g_orig_player_is_damage_invalid = nullptr;
+Fn g_orig_rs_player_damage_invalid = nullptr;
+Fn g_orig_rs_sensor_damage_invalid = nullptr;
+uint64_t g_dmg_blink_lr = 0;
 Fn g_orig_model_drawer_draws[11]{};
 Fn g_fn_clear_graphics = nullptr;
 Fn g_fn_update_graphics = nullptr;
@@ -933,6 +941,259 @@ void hook_angle_ctrl_update(CPU& c) {
     g_orig_angle_ctrl_update(c);
 }
 
+uint64_t find_get_green_star_num_off() {
+    if (!g_main_base) return 0;
+    static constexpr uint32_t kTail[7] = {
+        0xb9401808u, 0x11000509u, 0x7103fd3fu, 0x32001fe9u, 0x1a88a528u, 0xb9001808u, 0xd65f03c0u,
+    };
+    for (uint64_t off = 0x1000; off < 0xc00000; off += 4) {
+        if (ld<uint32_t>(g_main_base + off) != 0x91005000u) continue;
+        if ((ld<uint32_t>(g_main_base + off + 4) & 0xfc000000u) != 0x14000000u) continue;
+        if (ld<uint32_t>(g_main_base + off + 8) != 0u || ld<uint32_t>(g_main_base + off + 12) != 0u) continue;
+        bool match = true;
+        for (size_t i = 0; i < std::size(kTail); ++i) {
+            if (ld<uint32_t>(g_main_base + off + 16 + i * 4) != kTail[i]) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return off;
+    }
+    return 0;
+}
+
+uint64_t find_player_try_damage_off() {
+    if (!g_main_base) return 0;
+    static constexpr uint32_t kSig[9] = {
+        0xa9be4ff4u, 0xa9017bfdu, 0x910043fdu, 0xf940e408u, 0xf9414109u,
+        0xb9401d2au, 0x7100015fu, 0x540000cdu, 0x2a1f03e8u,
+    };
+    for (uint64_t off = 0x1000; off < 0xc00000; off += 4) {
+        bool match = true;
+        for (size_t i = 0; i < std::size(kSig); ++i) {
+            if (ld<uint32_t>(g_main_base + off + i * 4) != kSig[i]) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return off;
+    }
+    return 0;
+}
+
+uint64_t find_player_damage_flag_set_off() {
+    if (!g_main_base) return 0;
+    static constexpr uint32_t kSig[6] = {
+        0xb9400009u, 0x320003e8u, 0x1ac12108u, 0x2a080128u, 0xb9000008u, 0xd65f03c0u,
+    };
+    for (uint64_t off = 0x1000; off < 0xc00000; off += 4) {
+        bool match = true;
+        for (size_t i = 0; i < std::size(kSig); ++i) {
+            if (ld<uint32_t>(g_main_base + off + i * 4) != kSig[i]) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return off;
+    }
+    return 0;
+}
+
+uint64_t find_calc_total_green_star_num_off() {
+    if (!g_main_base) return 0;
+    static constexpr uint32_t kPart1[7] = {
+        0xf81c0ff7u, 0xa90157f6u, 0xa9024ff4u, 0xa9037bfdu, 0x9100c3fdu, 0xaa0003f3u, 0xf9400400u,
+    };
+    static constexpr uint32_t kPart2[8] = {
+        0x7100041fu, 0x5400056bu, 0x2a1f03f4u, 0x11000416u, 0x320003f5u, 0x321e0bf7u, 0xf9400660u, 0x2a1503e1u,
+    };
+    for (uint64_t off = 0x1000; off < 0xc00000; off += 4) {
+        bool match = true;
+        for (size_t i = 0; i < std::size(kPart1); ++i) {
+            if (ld<uint32_t>(g_main_base + off + i * 4) != kPart1[i]) {
+                match = false;
+                break;
+            }
+        }
+        if (!match) continue;
+        for (size_t i = 0; i < std::size(kPart2); ++i) {
+            if (ld<uint32_t>(g_main_base + off + 32 + i * 4) != kPart2[i]) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return off;
+    }
+    return 0;
+}
+
+uint64_t find_player_damage_blink_ret_off() {
+    if (!g_main_base) return 0;
+    static constexpr uint32_t kSig[16] = {
+        0xd100c3ffu, 0xa9014ff4u, 0xa9027bfdu, 0x910083fdu,
+        0xaa0003f3u, 0xf9400000u, 0xf9400008u, 0xf9401d08u,
+        0xd63f0100u, 0x36000400u, 0xf9400260u, 0xf9400008u,
+        0xf9402508u, 0xd63f0100u, 0x36000360u, 0xf9400660u,
+    };
+    for (uint64_t off = 0x1000; off < 0xc00000; off += 4) {
+        bool match = true;
+        for (size_t i = 0; i < std::size(kSig); ++i) {
+            if (ld<uint32_t>(g_main_base + off + i * 4) != kSig[i]) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return off + 0x24u;  // LR right after blr x8 (0x3911e4 on v1.2.2)
+    }
+    return 0;
+}
+
+uint64_t find_rs_player_damage_invalid_off() {
+    if (!g_main_base) return 0;
+    static constexpr uint32_t kPart1[3] = {0xa9bf7bfdu, 0x910003fdu, 0xf940e400u};
+    static constexpr uint32_t kPart2[4] = {0xf9400008u, 0xf9401d01u, 0xa8c17bfdu, 0xd61f0020u};
+    for (uint64_t off = 0x1000; off < 0xc00000; off += 4) {
+        bool match = true;
+        for (size_t i = 0; i < std::size(kPart1); ++i) {
+            if (ld<uint32_t>(g_main_base + off + i * 4) != kPart1[i]) {
+                match = false;
+                break;
+            }
+        }
+        if (!match) continue;
+        for (size_t i = 0; i < std::size(kPart2); ++i) {
+            if (ld<uint32_t>(g_main_base + off + 16 + i * 4) != kPart2[i]) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return off;
+    }
+    return 0;
+}
+
+uint64_t find_player_is_damage_invalid_off() {
+    if (!g_main_base) return 0;
+    static constexpr uint32_t kSig[12] = {
+        0x39402008u, 0x34000068u, 0x320003e0u, 0xd65f03c0u,
+        0x39402408u, 0x34000068u, 0x320003e0u, 0xd65f03c0u,
+        0x39402808u, 0x34000068u, 0x320003e0u, 0xd65f03c0u,
+    };
+    for (uint64_t off = 0x1000; off < 0xc00000; off += 4) {
+        bool match = true;
+        for (size_t i = 0; i < std::size(kSig); ++i) {
+            if (ld<uint32_t>(g_main_base + off + i * 4) != kSig[i]) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return off;
+    }
+    return 0;
+}
+
+uint64_t find_player_receive_msg_damage_off() {
+    if (!g_main_base) return 0;
+    static constexpr uint32_t kSig[12] = {
+        0xd102c3ffu, 0x6d042bebu, 0xf90033f9u, 0x6d0523e9u,
+        0xa9075ff8u, 0xa90857f6u, 0xa9094ff4u, 0xa90a7bfdu,
+        0x910283fdu, 0xaa0003f3u, 0xaa0103e0u, 0xaa0303f5u,
+    };
+    for (uint64_t off = 0x1000; off < 0xc00000; off += 4) {
+        bool match = true;
+        for (size_t i = 0; i < std::size(kSig); ++i) {
+            if (ld<uint32_t>(g_main_base + off + i * 4) != kSig[i]) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return off;
+    }
+    return 0;
+}
+
+void hook_rs_player_damage_invalid(CPU& c) {
+    if (overlay::cheat_invincibility()) {
+        c.x[0] = 1;
+        return;
+    }
+    if (g_orig_rs_player_damage_invalid) g_orig_rs_player_damage_invalid(c);
+}
+
+void hook_player_is_damage_invalid(CPU& c) {
+    if (overlay::cheat_invincibility() && (!g_dmg_blink_lr || c.x[30] != g_dmg_blink_lr)) {
+        c.x[0] = 1;
+        return;
+    }
+    if (g_orig_player_is_damage_invalid) g_orig_player_is_damage_invalid(c);
+}
+
+uint64_t find_rs_sensor_damage_invalid_off() {
+    if (!g_main_base) return 0;
+    static constexpr uint32_t kPart1[4] = {0xf81e0ff3u, 0xa9017bfdu, 0x910043fdu, 0xaa0003f3u};
+    static constexpr uint32_t kPart2[5] = {0xf9400008u, 0xf9401d01u, 0xa9417bfdu, 0xf84207f3u, 0xd61f0020u};
+    for (uint64_t off = 0x1000; off < 0xc00000; off += 4) {
+        bool match = true;
+        for (size_t i = 0; i < std::size(kPart1); ++i) {
+            if (ld<uint32_t>(g_main_base + off + i * 4) != kPart1[i]) {
+                match = false;
+                break;
+            }
+        }
+        if (!match) continue;
+        for (size_t i = 0; i < std::size(kPart2); ++i) {
+            if (ld<uint32_t>(g_main_base + off + 36 + i * 4) != kPart2[i]) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return off;
+    }
+    return 0;
+}
+
+void hook_rs_sensor_damage_invalid(CPU& c) {
+    if (overlay::cheat_invincibility()) {
+        c.x[0] = 1;
+        return;
+    }
+    if (g_orig_rs_sensor_damage_invalid) g_orig_rs_sensor_damage_invalid(c);
+}
+
+void hook_get_green_star_num(CPU& c) {
+    if (overlay::cheat_max_green_stars()) {
+        const int32_t max_stars = static_cast<int32_t>(c.x[1]);
+        c.x[0] = max_stars > 0 ? std::min<uint32_t>(uint32_t(max_stars), 32u) : 0u;
+        return;
+    }
+    if (g_orig_get_green_star_num) g_orig_get_green_star_num(c);
+}
+
+void hook_calc_total_green_star_num(CPU& c) {
+    if (overlay::cheat_max_green_stars()) {
+        c.x[0] = 380;
+        return;
+    }
+    if (g_orig_calc_total_green_star_num) g_orig_calc_total_green_star_num(c);
+}
+
+void hook_player_try_damage(CPU& c) {
+    if (overlay::cheat_invincibility()) {
+        c.x[0] = 0;
+        return;
+    }
+    if (g_orig_player_try_damage) g_orig_player_try_damage(c);
+}
+
+void hook_player_damage_flag_set(CPU& c) {
+    if (overlay::cheat_invincibility() && static_cast<uint32_t>(c.x[1]) == 0u) {
+        return;
+    }
+    if (g_orig_player_damage_flag_set) g_orig_player_damage_flag_set(c);
+}
+
+
+
 void hook_camera_director_execute(CPU& c) {
     const uint64_t cam_mgr = c.x[0];
     g_orig_camera_director_execute(c);
@@ -1547,12 +1808,34 @@ void install_high_fps_hooks() {
         install_hook(lm, g_off->player_data_get_life, &hook_player_data_get_life, g_orig_player_data_get_life);
     const bool ok_lf2 =
         install_hook(lm, g_off->player_data_add_life, &hook_player_data_add_life, g_orig_player_data_add_life);
-    log("sm3dw: high-fps hooks %s (v%s procFrame=%d ctrl=%d move=%d model=%d/%zu pm=%d cd=%d bf_cam=%d/%zu upd=%d@0x%llx calc=%d@0x%llx angle=%d@0x%llx cheats=%d/%d/%d)",
+    const uint64_t gs_off = find_get_green_star_num_off();
+    const bool ok_gs = gs_off && install_hook(lm, gs_off, &hook_get_green_star_num, g_orig_get_green_star_num);
+    const uint64_t gs_tot_off = find_calc_total_green_star_num_off();
+    const bool ok_gs_tot = gs_tot_off && install_hook(lm, gs_tot_off, &hook_calc_total_green_star_num,
+                                                      g_orig_calc_total_green_star_num);
+    const uint64_t dmg1_off = find_player_try_damage_off();
+    const bool ok_dmg1 = dmg1_off && install_hook(lm, dmg1_off, &hook_player_try_damage, g_orig_player_try_damage);
+    const uint64_t dmg2_off = find_player_damage_flag_set_off();
+    const bool ok_dmg2 =
+        dmg2_off && install_hook(lm, dmg2_off, &hook_player_damage_flag_set, g_orig_player_damage_flag_set);
+    const uint64_t dmg3_off = find_player_is_damage_invalid_off();
+    const uint64_t blink_ret_off = find_player_damage_blink_ret_off();
+    g_dmg_blink_lr = (g_main_base && blink_ret_off) ? (g_main_base + blink_ret_off) : 0;
+    const bool ok_dmg3 =
+        dmg3_off && install_hook(lm, dmg3_off, &hook_player_is_damage_invalid, g_orig_player_is_damage_invalid);
+    const uint64_t dmg4_off = find_rs_player_damage_invalid_off();
+    const bool ok_dmg4 =
+        dmg4_off && install_hook(lm, dmg4_off, &hook_rs_player_damage_invalid, g_orig_rs_player_damage_invalid);
+    const uint64_t dmg5_off = find_rs_sensor_damage_invalid_off();
+    const bool ok_dmg5 =
+        dmg5_off && install_hook(lm, dmg5_off, &hook_rs_sensor_damage_invalid, g_orig_rs_sensor_damage_invalid);
+    log("sm3dw: high-fps hooks %s (v%s procFrame=%d ctrl=%d move=%d model=%d/%zu pm=%d cd=%d bf_cam=%d/%zu upd=%d@0x%llx calc=%d@0x%llx angle=%d@0x%llx cheats=%d/%d/%d/%d/%d/%d/%d/%d/%d/%d)",
         g_hooks_installed ? "installed" : "FAILED", g_off->version, ok1 ? 1 : 0, ok2 ? 1 : 0, ok3 ? 1 : 0,
         model_ok, std::size(g_off->model_drawer_draws), ok_pi ? 1 : 0, ok_cd ? 1 : 0, bf_ok, bf_nerves.size(),
         ok_bf_upd ? 1 : 0, (unsigned long long)bf_upd_off, ok_bf_calc ? 1 : 0, (unsigned long long)bf_calc_off,
         ok_angle_ctrl ? 1 : 0, (unsigned long long)angle_ctrl_off,
-        ok_tm ? 1 : 0, ok_lf1 ? 1 : 0, ok_lf2 ? 1 : 0);
+        ok_tm ? 1 : 0, ok_lf1 ? 1 : 0, ok_lf2 ? 1 : 0, ok_gs ? 1 : 0, ok_gs_tot ? 1 : 0,
+        ok_dmg1 ? 1 : 0, ok_dmg2 ? 1 : 0, ok_dmg3 ? 1 : 0, ok_dmg4 ? 1 : 0, ok_dmg5 ? 1 : 0);
 }
 
 }  // namespace

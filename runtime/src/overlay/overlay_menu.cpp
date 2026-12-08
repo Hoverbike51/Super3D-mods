@@ -2353,12 +2353,15 @@ void network_tab(MenuContext& c) {
         nextendo::set_enabled(nx_on);
         if (nx_on) {
             const bool had_blocked = c.settings.speedrun_timer || c.settings.wiiu_physics || c.settings.analog_360 ||
-                                     c.settings.cheat_inf_time || c.settings.cheat_999_lives;
+                                     c.settings.cheat_inf_time || c.settings.cheat_999_lives ||
+                                     c.settings.cheat_max_green_stars || c.settings.cheat_invincibility;
             c.settings.speedrun_timer = false;
             c.settings.wiiu_physics = false;
             c.settings.analog_360 = false;
             c.settings.cheat_inf_time = false;
             c.settings.cheat_999_lives = false;
+            c.settings.cheat_max_green_stars = false;
+            c.settings.cheat_invincibility = false;
             if (had_blocked) {
                 settings_changed(true);
                 ui::notify(nl.online_enabled_speedrun);
@@ -2774,6 +2777,10 @@ void cheats_tab(MenuContext& c) {
         const char* inf_time_desc;
         const char* lives_999_label;
         const char* lives_999_desc;
+        const char* max_green_stars_label;
+        const char* max_green_stars_desc;
+        const char* invincibility_label;
+        const char* invincibility_desc;
     };
     static constexpr CheatsLabels kCheatsLabels[13] = {
         // 0: English
@@ -2781,79 +2788,131 @@ void cheats_tab(MenuContext& c) {
          "Inf time",
          "Freezes the level timer so time never runs out.",
          "999 lives",
-         "Locks player lives at 999 and prevents losing lives."},
+         "Locks player lives at 999 and prevents losing lives.",
+         "Max green stars",
+         "Grants the maximum number of Green Stars allowed by the game (380).",
+         "Invincibility",
+         "Prevents taking damage from enemies and hazards."},
         // 1: Italiano
         {"Trucchi",
          "Tempo infinito",
          "Blocca il timer del livello in modo che il tempo non scada mai.",
          "999 vite",
-         "Imposta le vite a 999 ed evita di perderle quando muori."},
+         "Imposta le vite a 999 ed evita di perderle quando muori.",
+         "Stelle verdi max",
+         "Concede il numero massimo di Stelle Verdi consentito dal gioco (380).",
+         "Invincibilità",
+         "Impedisce di subire danni da nemici e pericoli."},
         // 2: Deutsch
         {"Cheats",
          "Unendliche Zeit",
          "Friert den Level-Timer ein, sodass die Zeit nie abläuft.",
          "999 Leben",
-         "Legt die Leben auf 999 fest und verhindert den Verlust von Leben."},
+         "Legt die Leben auf 999 fest und verhindert den Verlust von Leben.",
+         "Max. Grüne Sterne",
+         "Gewährt die maximal im Spiel erlaubte Anzahl Grüner Sterne (380).",
+         "Unverwundbarkeit",
+         "Verhindert Schaden durch Gegner und Gefahren."},
         // 3: Français
         {"Codes",
          "Temps infini",
          "Fige le chronomètre du niveau afin que le temps ne s'écoule jamais.",
          "999 vies",
-         "Verrouille les vies du joueur à 999 et empêche d'en perdre."},
+         "Verrouille les vies du joueur à 999 et empêche d'en perdre.",
+         "Étoiles vertes max",
+         "Accorde le nombre maximal d'Étoiles vertes autorisé par le jeu (380).",
+         "Invincibilité",
+         "Empêche de subir des dégâts des ennemis et dangers."},
         // 4: Español
         {"Trucos",
          "Tiempo infinito",
          "Congela el temporizador del nivel para que el tiempo nunca se agote.",
          "999 vidas",
-         "Fija las vidas del jugador en 999 y evita perder vidas."},
+         "Fija las vidas del jugador en 999 y evita perder vidas.",
+         "Estrellas verdes máx.",
+         "Otorga el número máximo de Estrellas Verdes permitido por el juego (380).",
+         "Invencibilidad",
+         "Evita recibir daño de enemigos y peligros."},
         // 5: 한국어
         {"치트",
          "무한 시간",
          "스테이지 타이머를 멈춰 시간이 줄어들지 않게 합니다.",
          "목숨 999개",
-         "플레이어 목숨을 999개로 고정하고 줄어들지 않게 합니다."},
+         "플레이어 목숨을 999개로 고정하고 줄어들지 않게 합니다.",
+         "그린스타 최대",
+         "게임에서 허용하는 최대 그린스타 개수(380개)를 부여합니다.",
+         "무적",
+         "적과 위험 요소로부터 피해를 입지 않습니다."},
         // 6: 日本語
         {"チート",
          "時間無限",
          "コースのタイマーを止めて時間切れにならないようにします。",
          "残機999",
-         "プレイヤーの残機を999に固定し、減らないようにします。"},
+         "プレイヤーの残機を999に固定し、減らないようにします。",
+         "グリーンスター最大",
+         "ゲーム内で獲得可能な最大数（380個）のグリーンスターを付与します。",
+         "無敵",
+         "敵や仕掛けからダメージを受けなくなります。"},
         // 7: العربية
         {"رموز الغش",
          "وقت لا نهائي",
          "يجمّد مؤقت المرحلة حتى لا ينفد الوقت أبداً.",
          "999 حياة",
-         "يثبّت عدد أرواح اللاعب عند 999 ويمنع فقدانها."},
+         "يثبّت عدد أرواح اللاعب عند 999 ويمنع فقدانها.",
+         "أقصى عدد للنجوم الخضراء",
+         "يمنحك الحد الأقصى من النجوم الخضراء المسموح به في اللعبة (380).",
+         "عدم التأثر بالضرر",
+         "يمنع تلقي الضرر من الأعداء والمخاطر."},
         // 8: Русский
         {"Читы",
          "Бесконечное время",
          "Замораживает таймер уровня, чтобы время никогда не заканчивалось.",
          "999 жизней",
-         "Фиксирует количество жизней на 999 и не даёт их терять."},
+         "Фиксирует количество жизней на 999 и не даёт их терять.",
+         "Макс. зелёных звёзд",
+         "Даёт максимальное количество зелёных звёзд в игре (380).",
+         "Неуязвимость",
+         "Защищает от получения урона от врагов и ловушек."},
         // 9: Türkçe
         {"Hileler",
          "Sınırsız süre",
          "Sürenin hiç bitmemesi için bölüm zamanlayıcısını dondurur.",
          "999 can",
-         "Oyuncu canını 999'a sabitler ve can kaybetmeyi önler."},
+         "Oyuncu canını 999'a sabitler ve can kaybetmeyi önler.",
+         "Maks. Yeşil Yıldız",
+         "Oyunun izin verdiği maksimum Yeşil Yıldız sayısını (380) verir.",
+         "Yenilmezlik",
+         "Düşmanlardan ve tehlikelerden hasar almayı önler."},
         // 10: Nederlands
         {"Cheats",
          "Oneindige tijd",
          "Bevriest de leveltimer zodat de tijd nooit opraakt.",
          "999 levens",
-         "Zet de levens op 999 en voorkomt dat je levens verliest."},
+         "Zet de levens op 999 en voorkomt dat je levens verliest.",
+         "Max. groene sterren",
+         "Geeft het maximaal toegestane aantal Groene Sterren in de game (380).",
+         "Onkwetsbaarheid",
+         "Voorkomt dat je schade oploopt door vijanden en gevaren."},
         // 11: 简体中文
         {"作弊",
          "无限时间",
          "冻结关卡计时器，使时间永不耗尽。",
          "999 条生命",
-         "将玩家生命锁定为 999 且不会减少。"},
+         "将玩家生命锁定为 999 且不会减少。",
+         "最大绿色星星",
+         "获得游戏允许的最大绿色星星数量（380 颗）。",
+         "无敌",
+         "防止受到敌人和陷阱的伤害。"},
         // 12: 繁體中文
         {"作弊",
          "無限時間",
          "凍結關卡計時器，使時間永不耗盡。",
          "999 條生命",
-         "將玩家生命鎖定為 999 且不會減少。"},
+         "將玩家生命鎖定為 999 且不會減少。",
+         "最大綠色星星",
+         "獲得遊戲允許的最大綠色星星數量（380 顆）。",
+         "無敵",
+         "防止受到敵人和陷阱的傷害。"},
     };
     Settings& s = c.settings;
     const int lang = std::clamp(s.language, 0, 12);
@@ -2871,6 +2930,18 @@ void cheats_tab(MenuContext& c) {
     bool lives_999 = online_on ? false : s.cheat_999_lives;
     if (rows::toggle(cl.lives_999_label, &lives_999, false, cl.lives_999_desc) && !online_on) {
         s.cheat_999_lives = lives_999;
+        settings_changed(true);
+    }
+    if (online_on) rows::disable_next();
+    bool max_green_stars = online_on ? false : s.cheat_max_green_stars;
+    if (rows::toggle(cl.max_green_stars_label, &max_green_stars, false, cl.max_green_stars_desc) && !online_on) {
+        s.cheat_max_green_stars = max_green_stars;
+        settings_changed(true);
+    }
+    if (online_on) rows::disable_next();
+    bool invincibility = online_on ? false : s.cheat_invincibility;
+    if (rows::toggle(cl.invincibility_label, &invincibility, false, cl.invincibility_desc) && !online_on) {
+        s.cheat_invincibility = invincibility;
         settings_changed(true);
     }
     rows::end();

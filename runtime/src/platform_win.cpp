@@ -447,6 +447,7 @@ static overlay::Settings to_overlay(const PcMenuState& s) {
         o.mouse_left_action = s.mouse_left_action, o.mouse_right_action = s.mouse_right_action,
         o.camera_sensitivity = s.camera_sensitivity, o.fov_scale = s.fov_scale, o.wiiu_physics = s.wiiu_physics,
         o.analog_360 = s.analog_360, o.cheat_inf_time = s.cheat_inf_time, o.cheat_999_lives = s.cheat_999_lives,
+        o.cheat_max_green_stars = s.cheat_max_green_stars, o.cheat_invincibility = s.cheat_invincibility,
         o.cheat_disable_dof = s.cheat_disable_dof;
     o.controller_preset = s.controller_preset, o.button_icons = s.button_icons, o.muted = s.muted,
         o.mute_in_background = s.mute_in_background, o.pause_in_background = s.pause_in_background, o.fullscreen = s.fullscreen;
@@ -482,6 +483,7 @@ static PcMenuState from_overlay(const overlay::Settings& o) {
         s.mouse_left_action = o.mouse_left_action, s.mouse_right_action = o.mouse_right_action,
         s.camera_sensitivity = o.camera_sensitivity, s.fov_scale = o.fov_scale, s.wiiu_physics = o.wiiu_physics,
         s.analog_360 = o.analog_360, s.cheat_inf_time = o.cheat_inf_time, s.cheat_999_lives = o.cheat_999_lives,
+        s.cheat_max_green_stars = o.cheat_max_green_stars, s.cheat_invincibility = o.cheat_invincibility,
         s.cheat_disable_dof = o.cheat_disable_dof;
     s.controller_preset = o.controller_preset, s.button_icons = o.button_icons, s.muted = o.muted,
         s.mute_in_background = o.mute_in_background, s.pause_in_background = o.pause_in_background, s.fullscreen = o.fullscreen;
@@ -630,6 +632,8 @@ static void save_pc_settings() {
          << "\nanalog_360=" << g_pc_settings.analog_360
          << "\ncheat_inf_time=" << g_pc_settings.cheat_inf_time
          << "\ncheat_999_lives=" << g_pc_settings.cheat_999_lives
+         << "\ncheat_max_green_stars=" << g_pc_settings.cheat_max_green_stars
+         << "\ncheat_invincibility=" << g_pc_settings.cheat_invincibility
          << "\ncheat_disable_dof=" << g_pc_settings.cheat_disable_dof
          << "\ndiscord_rpc=" << g_pc_settings.discord_rpc
          << "\ncontroller_preset=" << g_pc_settings.controller_preset
@@ -739,6 +743,8 @@ static bool parse_pc_settings_file(const std::filesystem::path& ini_path, PcMenu
         else if (std::sscanf(line.c_str(), "analog_360=%d", &value) == 1) state.analog_360 = value != 0;
         else if (std::sscanf(line.c_str(), "cheat_inf_time=%d", &value) == 1) state.cheat_inf_time = value != 0;
         else if (std::sscanf(line.c_str(), "cheat_999_lives=%d", &value) == 1) state.cheat_999_lives = value != 0;
+        else if (std::sscanf(line.c_str(), "cheat_max_green_stars=%d", &value) == 1) state.cheat_max_green_stars = value != 0;
+        else if (std::sscanf(line.c_str(), "cheat_invincibility=%d", &value) == 1) state.cheat_invincibility = value != 0;
         else if (std::sscanf(line.c_str(), "cheat_disable_dof=%d", &value) == 1) state.cheat_disable_dof = value != 0;
         else if (std::sscanf(line.c_str(), "discord_rpc=%d", &value) == 1) state.discord_rpc = value != 0;
         else if (std::sscanf(line.c_str(), "keyboard_separate=%d", &value) == 1) state.keyboard_separate = value != 0;

@@ -450,6 +450,8 @@ void set_analog_360(bool on) {
 
 bool cheat_inf_time() { return g_settings.cheat_inf_time && !nextendo::status().enabled; }
 bool cheat_999_lives() { return g_settings.cheat_999_lives && !nextendo::status().enabled; }
+bool cheat_max_green_stars() { return g_settings.cheat_max_green_stars && !nextendo::status().enabled; }
+bool cheat_invincibility() { return g_settings.cheat_invincibility && !nextendo::status().enabled; }
 bool cheat_disable_dof() { return g_settings.cheat_disable_dof; }
 
 void set_cheat_disable_dof(bool on) {
