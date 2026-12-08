@@ -352,7 +352,9 @@ void feed_pad(ImGuiIO& io) {
         {plat::kX, ImGuiKey_GamepadFaceUp},       {plat::kY, ImGuiKey_GamepadFaceLeft},
         {plat::kLeft, ImGuiKey_GamepadDpadLeft},  {plat::kRight, ImGuiKey_GamepadDpadRight},
         {plat::kUp, ImGuiKey_GamepadDpadUp},      {plat::kDown, ImGuiKey_GamepadDpadDown},
+        {plat::kL, ImGuiKey_GamepadL1},           {plat::kR, ImGuiKey_GamepadR1},
         {plat::kZL, ImGuiKey_GamepadL2},          {plat::kZR, ImGuiKey_GamepadR2},
+        {plat::kPlus, ImGuiKey_GamepadStart},     {plat::kMinus, ImGuiKey_GamepadBack},
     };
     for (const Map& m : map) io.AddKeyEvent(m.key, (b & m.bit) != 0);
     auto axis = [&](ImGuiKey neg, ImGuiKey posk, int32_t v) {
