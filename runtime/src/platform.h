@@ -62,6 +62,11 @@ bool make_dirs(const std::string& path);
 
 // ---- output ----
 void log_line(const char* line);  // stderr / logcat
+#if defined(_WIN32)
+void show_fatal_error(const char* message);
+#else
+inline void show_fatal_error(const char*) {}
+#endif
 std::string default_data_root();
 std::string data_root();
 bool set_data_root(const std::string& path);

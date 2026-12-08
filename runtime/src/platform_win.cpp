@@ -2907,6 +2907,13 @@ static std::wstring utf16(const std::string& s) {
     return w;
 }
 
+void show_fatal_error(const char* message) {
+    if (!message || !*message || std::getenv("NX_HEADLESS")) return;
+    std::wstring body = utf16(message);
+    body += L"\n\nSee nx.log in your data folder for details.";
+    MessageBoxW(nx::g_window, body.c_str(), L"Super3D - Fatal Error", MB_OK | MB_ICONERROR);
+}
+
 void pick_folder(const std::string& title, const std::string& start, std::function<void(std::string)> done) {
     // The dialog is modal to the window but runs on a thread of its own, so the launcher keeps drawing.
     std::thread([title, start, done] {
