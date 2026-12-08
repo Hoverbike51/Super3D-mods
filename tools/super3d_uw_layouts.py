@@ -375,12 +375,17 @@ def generate(romfs: str, out_dir: str, aspect: float):
         if wraps:
             patched = wrap_panes(patched, tuple((nm, sign * shift) for nm, sign in wraps))
         if do_widen:
-            patched = widen_full_panes(patched, factor, explicit_widen)
+            # Overscan full-width backgrounds/bars slightly on ultrawide so 3440x1440 (2.39)
+            # and 3840x1600 (2.40) don't leave narrow uncovered strips at the left/right edges.
+            bg_factor = factor * 1.06 if factor > 1.0 else factor
+            patched = widen_full_panes(patched, bg_factor, explicit_widen)
         new_lyarc = sarc_replace(lyarc, {blyt_name: patched})
         new_outer = sarc_replace(outer_sarc, {'layout.lyarc': new_lyarc})
         with open(os.path.join(dst_dir, fn), 'wb') as f:
             f.write(yaz0_store(new_outer))
         count += 1
+    with open(os.path.join(out_dir, '.uw_layout_v2'), 'w', encoding='utf-8') as f:
+        f.write('2\n')
     print(f'Generated {count} ultrawide layout archives in {dst_dir} (factor={factor:.4f}, shift={shift:.1f})')
 
 

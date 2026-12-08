@@ -132,9 +132,19 @@ Fn g_orig_controller_calc = nullptr;
 Fn g_orig_game_system_movement = nullptr;
 Fn g_orig_player_actor_movement = nullptr;
 Fn g_orig_camera_director_execute = nullptr;
+Fn g_orig_angle_ctrl_update = nullptr;
+uint64_t g_last_angle_ctrl_ns = 0;
 Fn g_orig_timer_nrv_countdown = nullptr;
 Fn g_orig_player_data_get_life = nullptr;
 Fn g_orig_player_data_add_life = nullptr;
+Fn g_orig_get_green_star_num = nullptr;
+Fn g_orig_calc_total_green_star_num = nullptr;
+Fn g_orig_player_try_damage = nullptr;
+Fn g_orig_player_damage_flag_set = nullptr;
+Fn g_orig_player_is_damage_invalid = nullptr;
+Fn g_orig_rs_player_damage_invalid = nullptr;
+Fn g_orig_rs_sensor_damage_invalid = nullptr;
+uint64_t g_dmg_blink_lr = 0;
 Fn g_orig_model_drawer_draws[11]{};
 Fn g_fn_clear_graphics = nullptr;
 Fn g_fn_update_graphics = nullptr;
@@ -643,29 +653,21 @@ void run_pre_draw_graphics(CPU& c, uint64_t kit) {
     if (prof_guest) g_prof_predraw_ns += plat::monotonic_ns() - t0;
 }
 
-void apply_direct_mouse_camera(uint64_t kit) {
+void apply_direct_mouse_camera(uint64_t ctrl) {
     int dx = 0, dy = 0;
     float sens = 1.0f;
-    if (!kit || !plat::take_mouse_camera_delta(dx, dy, sens)) return;
+    auto valid_guest_ptr = [](uint64_t p) { return p >= 0x4000000000ull && p < 0x8000000000ull && (p & 3) == 0; };
+    if (!valid_guest_ptr(ctrl) || !plat::take_mouse_camera_delta(dx, dy, sens)) return;
 
     static uint64_t s_last_log_ns = 0;
     const uint64_t now_ns = plat::monotonic_ns();
     const bool do_log = (now_ns - s_last_log_ns) >= 500'000'000ull;
 
-    const uint64_t cam_dir = ld<uint64_t>(kit + 0x28);
-    if (!cam_dir) {
-        if (do_log) { s_last_log_ns = now_ns; log("sm3dw: mouse camdx=%d dy=%d cam_dir=0", dx, dy); }
-        return;
-    }
-    const uint64_t flag_ptr = ld<uint64_t>(cam_dir + 0x48);
-    const uint8_t flag_e = flag_ptr ? ld<uint8_t>(flag_ptr + 0xe) : 0;
-    const uint64_t ctrl = ld<uint64_t>(cam_dir + 0x70);
-    const uint8_t ctrl_69 = ctrl ? ld<uint8_t>(ctrl + 0x69) : 0;
-    if (flag_e != 0 || !ctrl || ctrl_69 != 0) {
+    const uint8_t ctrl_69 = ld<uint8_t>(ctrl + 0x69);
+    if (ctrl_69 != 0) {
         if (do_log) {
             s_last_log_ns = now_ns;
-            log("sm3dw: mouse camdx=%d dy=%d skip flag_e=%u ctrl=%llx c69=%u",
-                dx, dy, flag_e, (unsigned long long)ctrl, ctrl_69);
+            log("sm3dw: mouse camdx=%d dy=%d skip c69=%u", dx, dy, ctrl_69);
         }
         return;
     }
@@ -673,7 +675,7 @@ void apply_direct_mouse_camera(uint64_t kit) {
     // Respect the game's camera inversion flags (ptr to uint8_t at +0x70 = H, +0x78 = V).
     const uint64_t inv_h_ptr = ld<uint64_t>(ctrl + 0x70);
     const uint64_t inv_v_ptr = ld<uint64_t>(ctrl + 0x78);
-    if (!inv_h_ptr || !inv_v_ptr) {
+    if (!valid_guest_ptr(inv_h_ptr) || !valid_guest_ptr(inv_v_ptr)) {
         if (do_log) {
             s_last_log_ns = now_ns;
             log("sm3dw: mouse camdx=%d dy=%d inv_h=%llx inv_v=%llx",
@@ -906,6 +908,292 @@ std::vector<uint64_t> find_bf_cam_nerve_offs() {
     return offs;
 }
 
+uint64_t find_angle_ctrl_update_off() {
+    if (!g_main_base || !g_off || !g_off->camera_lerp_ro) return 0;
+    const uint64_t target = g_off->camera_lerp_ro;
+    const uint64_t target_page = target & ~0xfffull;
+    const uint32_t target_lo = uint32_t(target & 0xfffu);
+    for (uint64_t off = 0x1000; off < 0xd00000; off += 4) {
+        const uint32_t insn = ld<uint32_t>(g_main_base + off);
+        if ((insn & 0x9f000000u) != 0x90000000u) continue;
+        int32_t imm = int32_t(((insn >> 29) & 3u) | (((insn >> 5) & 0x7ffffu) << 2));
+        if (imm & (1 << 20)) imm -= (1 << 21);
+        const uint64_t page = (off & ~0xfffull) + (int64_t(imm) << 12);
+        if (page != target_page) continue;
+        const uint32_t i2 = ld<uint32_t>(g_main_base + off + 4);
+        if ((i2 & 0xff800000u) != 0x91000000u || ((i2 >> 10) & 0xfffu) != target_lo) continue;
+        for (uint64_t back = 0x100; back <= 0x800 && back <= off; back += 4) {
+            const uint64_t p = off - back;
+            if ((ld<uint32_t>(g_main_base + p) & 0xffc003ffu) == 0xd10003ffu &&
+                ld<uint32_t>(g_main_base + p + 4) == 0x6d032bebu &&
+                ld<uint32_t>(g_main_base + p + 8) == 0x6d0423e9u &&
+                ld<uint32_t>(g_main_base + p + 12) == 0xa9056ffcu) {
+                return p;
+            }
+        }
+    }
+    return 0;
+}
+
+void hook_angle_ctrl_update(CPU& c) {
+    g_last_angle_ctrl_ns = plat::monotonic_ns();
+    if (g_bf_cams_active.empty()) apply_direct_mouse_camera(c.x[0]);
+    g_orig_angle_ctrl_update(c);
+}
+
+uint64_t find_get_green_star_num_off() {
+    if (!g_main_base) return 0;
+    static constexpr uint32_t kTail[7] = {
+        0xb9401808u, 0x11000509u, 0x7103fd3fu, 0x32001fe9u, 0x1a88a528u, 0xb9001808u, 0xd65f03c0u,
+    };
+    for (uint64_t off = 0x1000; off < 0xc00000; off += 4) {
+        if (ld<uint32_t>(g_main_base + off) != 0x91005000u) continue;
+        if ((ld<uint32_t>(g_main_base + off + 4) & 0xfc000000u) != 0x14000000u) continue;
+        if (ld<uint32_t>(g_main_base + off + 8) != 0u || ld<uint32_t>(g_main_base + off + 12) != 0u) continue;
+        bool match = true;
+        for (size_t i = 0; i < std::size(kTail); ++i) {
+            if (ld<uint32_t>(g_main_base + off + 16 + i * 4) != kTail[i]) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return off;
+    }
+    return 0;
+}
+
+uint64_t find_player_try_damage_off() {
+    if (!g_main_base) return 0;
+    static constexpr uint32_t kSig[9] = {
+        0xa9be4ff4u, 0xa9017bfdu, 0x910043fdu, 0xf940e408u, 0xf9414109u,
+        0xb9401d2au, 0x7100015fu, 0x540000cdu, 0x2a1f03e8u,
+    };
+    for (uint64_t off = 0x1000; off < 0xc00000; off += 4) {
+        bool match = true;
+        for (size_t i = 0; i < std::size(kSig); ++i) {
+            if (ld<uint32_t>(g_main_base + off + i * 4) != kSig[i]) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return off;
+    }
+    return 0;
+}
+
+uint64_t find_player_damage_flag_set_off() {
+    if (!g_main_base) return 0;
+    static constexpr uint32_t kSig[6] = {
+        0xb9400009u, 0x320003e8u, 0x1ac12108u, 0x2a080128u, 0xb9000008u, 0xd65f03c0u,
+    };
+    for (uint64_t off = 0x1000; off < 0xc00000; off += 4) {
+        bool match = true;
+        for (size_t i = 0; i < std::size(kSig); ++i) {
+            if (ld<uint32_t>(g_main_base + off + i * 4) != kSig[i]) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return off;
+    }
+    return 0;
+}
+
+uint64_t find_calc_total_green_star_num_off() {
+    if (!g_main_base) return 0;
+    static constexpr uint32_t kPart1[7] = {
+        0xf81c0ff7u, 0xa90157f6u, 0xa9024ff4u, 0xa9037bfdu, 0x9100c3fdu, 0xaa0003f3u, 0xf9400400u,
+    };
+    static constexpr uint32_t kPart2[8] = {
+        0x7100041fu, 0x5400056bu, 0x2a1f03f4u, 0x11000416u, 0x320003f5u, 0x321e0bf7u, 0xf9400660u, 0x2a1503e1u,
+    };
+    for (uint64_t off = 0x1000; off < 0xc00000; off += 4) {
+        bool match = true;
+        for (size_t i = 0; i < std::size(kPart1); ++i) {
+            if (ld<uint32_t>(g_main_base + off + i * 4) != kPart1[i]) {
+                match = false;
+                break;
+            }
+        }
+        if (!match) continue;
+        for (size_t i = 0; i < std::size(kPart2); ++i) {
+            if (ld<uint32_t>(g_main_base + off + 32 + i * 4) != kPart2[i]) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return off;
+    }
+    return 0;
+}
+
+uint64_t find_player_damage_blink_ret_off() {
+    if (!g_main_base) return 0;
+    static constexpr uint32_t kSig[16] = {
+        0xd100c3ffu, 0xa9014ff4u, 0xa9027bfdu, 0x910083fdu,
+        0xaa0003f3u, 0xf9400000u, 0xf9400008u, 0xf9401d08u,
+        0xd63f0100u, 0x36000400u, 0xf9400260u, 0xf9400008u,
+        0xf9402508u, 0xd63f0100u, 0x36000360u, 0xf9400660u,
+    };
+    for (uint64_t off = 0x1000; off < 0xc00000; off += 4) {
+        bool match = true;
+        for (size_t i = 0; i < std::size(kSig); ++i) {
+            if (ld<uint32_t>(g_main_base + off + i * 4) != kSig[i]) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return off + 0x24u;  // LR right after blr x8 (0x3911e4 on v1.2.2)
+    }
+    return 0;
+}
+
+uint64_t find_rs_player_damage_invalid_off() {
+    if (!g_main_base) return 0;
+    static constexpr uint32_t kPart1[3] = {0xa9bf7bfdu, 0x910003fdu, 0xf940e400u};
+    static constexpr uint32_t kPart2[4] = {0xf9400008u, 0xf9401d01u, 0xa8c17bfdu, 0xd61f0020u};
+    for (uint64_t off = 0x1000; off < 0xc00000; off += 4) {
+        bool match = true;
+        for (size_t i = 0; i < std::size(kPart1); ++i) {
+            if (ld<uint32_t>(g_main_base + off + i * 4) != kPart1[i]) {
+                match = false;
+                break;
+            }
+        }
+        if (!match) continue;
+        for (size_t i = 0; i < std::size(kPart2); ++i) {
+            if (ld<uint32_t>(g_main_base + off + 16 + i * 4) != kPart2[i]) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return off;
+    }
+    return 0;
+}
+
+uint64_t find_player_is_damage_invalid_off() {
+    if (!g_main_base) return 0;
+    static constexpr uint32_t kSig[12] = {
+        0x39402008u, 0x34000068u, 0x320003e0u, 0xd65f03c0u,
+        0x39402408u, 0x34000068u, 0x320003e0u, 0xd65f03c0u,
+        0x39402808u, 0x34000068u, 0x320003e0u, 0xd65f03c0u,
+    };
+    for (uint64_t off = 0x1000; off < 0xc00000; off += 4) {
+        bool match = true;
+        for (size_t i = 0; i < std::size(kSig); ++i) {
+            if (ld<uint32_t>(g_main_base + off + i * 4) != kSig[i]) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return off;
+    }
+    return 0;
+}
+
+uint64_t find_player_receive_msg_damage_off() {
+    if (!g_main_base) return 0;
+    static constexpr uint32_t kSig[12] = {
+        0xd102c3ffu, 0x6d042bebu, 0xf90033f9u, 0x6d0523e9u,
+        0xa9075ff8u, 0xa90857f6u, 0xa9094ff4u, 0xa90a7bfdu,
+        0x910283fdu, 0xaa0003f3u, 0xaa0103e0u, 0xaa0303f5u,
+    };
+    for (uint64_t off = 0x1000; off < 0xc00000; off += 4) {
+        bool match = true;
+        for (size_t i = 0; i < std::size(kSig); ++i) {
+            if (ld<uint32_t>(g_main_base + off + i * 4) != kSig[i]) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return off;
+    }
+    return 0;
+}
+
+void hook_rs_player_damage_invalid(CPU& c) {
+    if (overlay::cheat_invincibility()) {
+        c.x[0] = 1;
+        return;
+    }
+    if (g_orig_rs_player_damage_invalid) g_orig_rs_player_damage_invalid(c);
+}
+
+void hook_player_is_damage_invalid(CPU& c) {
+    if (overlay::cheat_invincibility() && (!g_dmg_blink_lr || c.x[30] != g_dmg_blink_lr)) {
+        c.x[0] = 1;
+        return;
+    }
+    if (g_orig_player_is_damage_invalid) g_orig_player_is_damage_invalid(c);
+}
+
+uint64_t find_rs_sensor_damage_invalid_off() {
+    if (!g_main_base) return 0;
+    static constexpr uint32_t kPart1[4] = {0xf81e0ff3u, 0xa9017bfdu, 0x910043fdu, 0xaa0003f3u};
+    static constexpr uint32_t kPart2[5] = {0xf9400008u, 0xf9401d01u, 0xa9417bfdu, 0xf84207f3u, 0xd61f0020u};
+    for (uint64_t off = 0x1000; off < 0xc00000; off += 4) {
+        bool match = true;
+        for (size_t i = 0; i < std::size(kPart1); ++i) {
+            if (ld<uint32_t>(g_main_base + off + i * 4) != kPart1[i]) {
+                match = false;
+                break;
+            }
+        }
+        if (!match) continue;
+        for (size_t i = 0; i < std::size(kPart2); ++i) {
+            if (ld<uint32_t>(g_main_base + off + 36 + i * 4) != kPart2[i]) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return off;
+    }
+    return 0;
+}
+
+void hook_rs_sensor_damage_invalid(CPU& c) {
+    if (overlay::cheat_invincibility()) {
+        c.x[0] = 1;
+        return;
+    }
+    if (g_orig_rs_sensor_damage_invalid) g_orig_rs_sensor_damage_invalid(c);
+}
+
+void hook_get_green_star_num(CPU& c) {
+    if (overlay::cheat_max_green_stars()) {
+        const int32_t max_stars = static_cast<int32_t>(c.x[1]);
+        c.x[0] = max_stars > 0 ? std::min<uint32_t>(uint32_t(max_stars), 32u) : 0u;
+        return;
+    }
+    if (g_orig_get_green_star_num) g_orig_get_green_star_num(c);
+}
+
+void hook_calc_total_green_star_num(CPU& c) {
+    if (overlay::cheat_max_green_stars()) {
+        c.x[0] = 380;
+        return;
+    }
+    if (g_orig_calc_total_green_star_num) g_orig_calc_total_green_star_num(c);
+}
+
+void hook_player_try_damage(CPU& c) {
+    if (overlay::cheat_invincibility()) {
+        c.x[0] = 0;
+        return;
+    }
+    if (g_orig_player_try_damage) g_orig_player_try_damage(c);
+}
+
+void hook_player_damage_flag_set(CPU& c) {
+    if (overlay::cheat_invincibility() && static_cast<uint32_t>(c.x[1]) == 0u) {
+        return;
+    }
+    if (g_orig_player_damage_flag_set) g_orig_player_damage_flag_set(c);
+}
+
+
+
 void hook_camera_director_execute(CPU& c) {
     const uint64_t cam_mgr = c.x[0];
     g_orig_camera_director_execute(c);
@@ -1001,7 +1289,12 @@ void hook_game_system_movement(CPU& c) {
         }
         const uint64_t t_m0 = plat::monotonic_ns();
         apply_camera_sensitivity();
-        if (!g_bf_cams_active.empty()) {
+        const bool bf_active = !g_bf_cams_active.empty();
+        plat::set_bf_item_bar_enabled(bf_active);
+        const bool direct_cam =
+            bf_active || (g_last_angle_ctrl_ns != 0 && (t_m0 - g_last_angle_ctrl_ns) < 200'000'000ull);
+        plat::set_direct_mouse_camera(direct_cam);
+        if (bf_active) {
             int dx = 0, dy = 0;
             float sens = 1.0f;
             if (plat::take_mouse_camera_delta(dx, dy, sens)) {
@@ -1009,8 +1302,6 @@ void hook_game_system_movement(CPU& c) {
                 g_bf_pending_dyaw += -float(dx) * kDegPerCount * sens;
                 g_bf_pending_dpitch += float(dy) * kDegPerCount * sens;
             }
-        } else if (kit) {
-            apply_direct_mouse_camera(kit);
         }
         g_bf_cams_calced.clear();
         g_orig_game_system_movement(c);
@@ -1490,7 +1781,7 @@ void install_high_fps_hooks() {
     }
     const bool ok4 = model_ok > 0;
     g_hooks_installed = ok1 && ok2 && ok3 && ok4;
-    plat::set_direct_mouse_camera(true);
+    plat::set_direct_mouse_camera(false);
     patch_camera_constants();
     if (g_main_base && g_off && g_off->wiiu_physics_bss) {
         st<uint8_t>(g_main_base + g_off->wiiu_physics_bss, overlay::wiiu_physics() ? 1u : 0u);
@@ -1503,6 +1794,9 @@ void install_high_fps_hooks() {
     const bool ok_bf_upd = bf_upd_off && install_hook(lm, bf_upd_off, &hook_bf_cam_update, g_orig_bf_cam_update);
     const uint64_t bf_calc_off = find_bf_cam_calc_off();
     const bool ok_bf_calc = bf_calc_off && install_hook(lm, bf_calc_off, &hook_bf_cam_calc, g_orig_bf_cam_calc);
+    const uint64_t angle_ctrl_off = find_angle_ctrl_update_off();
+    const bool ok_angle_ctrl =
+        angle_ctrl_off && install_hook(lm, angle_ctrl_off, &hook_angle_ctrl_update, g_orig_angle_ctrl_update);
     const std::vector<uint64_t> bf_nerves = find_bf_cam_nerve_offs();
     int bf_ok = 0;
     for (size_t i = 0; i < bf_nerves.size(); ++i) {
@@ -1514,11 +1808,34 @@ void install_high_fps_hooks() {
         install_hook(lm, g_off->player_data_get_life, &hook_player_data_get_life, g_orig_player_data_get_life);
     const bool ok_lf2 =
         install_hook(lm, g_off->player_data_add_life, &hook_player_data_add_life, g_orig_player_data_add_life);
-    log("sm3dw: high-fps hooks %s (v%s procFrame=%d ctrl=%d move=%d model=%d/%zu pm=%d cd=%d bf_cam=%d/%zu upd=%d@0x%llx calc=%d@0x%llx cheats=%d/%d/%d)",
+    const uint64_t gs_off = find_get_green_star_num_off();
+    const bool ok_gs = gs_off && install_hook(lm, gs_off, &hook_get_green_star_num, g_orig_get_green_star_num);
+    const uint64_t gs_tot_off = find_calc_total_green_star_num_off();
+    const bool ok_gs_tot = gs_tot_off && install_hook(lm, gs_tot_off, &hook_calc_total_green_star_num,
+                                                      g_orig_calc_total_green_star_num);
+    const uint64_t dmg1_off = find_player_try_damage_off();
+    const bool ok_dmg1 = dmg1_off && install_hook(lm, dmg1_off, &hook_player_try_damage, g_orig_player_try_damage);
+    const uint64_t dmg2_off = find_player_damage_flag_set_off();
+    const bool ok_dmg2 =
+        dmg2_off && install_hook(lm, dmg2_off, &hook_player_damage_flag_set, g_orig_player_damage_flag_set);
+    const uint64_t dmg3_off = find_player_is_damage_invalid_off();
+    const uint64_t blink_ret_off = find_player_damage_blink_ret_off();
+    g_dmg_blink_lr = (g_main_base && blink_ret_off) ? (g_main_base + blink_ret_off) : 0;
+    const bool ok_dmg3 =
+        dmg3_off && install_hook(lm, dmg3_off, &hook_player_is_damage_invalid, g_orig_player_is_damage_invalid);
+    const uint64_t dmg4_off = find_rs_player_damage_invalid_off();
+    const bool ok_dmg4 =
+        dmg4_off && install_hook(lm, dmg4_off, &hook_rs_player_damage_invalid, g_orig_rs_player_damage_invalid);
+    const uint64_t dmg5_off = find_rs_sensor_damage_invalid_off();
+    const bool ok_dmg5 =
+        dmg5_off && install_hook(lm, dmg5_off, &hook_rs_sensor_damage_invalid, g_orig_rs_sensor_damage_invalid);
+    log("sm3dw: high-fps hooks %s (v%s procFrame=%d ctrl=%d move=%d model=%d/%zu pm=%d cd=%d bf_cam=%d/%zu upd=%d@0x%llx calc=%d@0x%llx angle=%d@0x%llx cheats=%d/%d/%d/%d/%d/%d/%d/%d/%d/%d)",
         g_hooks_installed ? "installed" : "FAILED", g_off->version, ok1 ? 1 : 0, ok2 ? 1 : 0, ok3 ? 1 : 0,
         model_ok, std::size(g_off->model_drawer_draws), ok_pi ? 1 : 0, ok_cd ? 1 : 0, bf_ok, bf_nerves.size(),
         ok_bf_upd ? 1 : 0, (unsigned long long)bf_upd_off, ok_bf_calc ? 1 : 0, (unsigned long long)bf_calc_off,
-        ok_tm ? 1 : 0, ok_lf1 ? 1 : 0, ok_lf2 ? 1 : 0);
+        ok_angle_ctrl ? 1 : 0, (unsigned long long)angle_ctrl_off,
+        ok_tm ? 1 : 0, ok_lf1 ? 1 : 0, ok_lf2 ? 1 : 0, ok_gs ? 1 : 0, ok_gs_tot ? 1 : 0,
+        ok_dmg1 ? 1 : 0, ok_dmg2 ? 1 : 0, ok_dmg3 ? 1 : 0, ok_dmg4 ? 1 : 0, ok_dmg5 ? 1 : 0);
 }
 
 }  // namespace

@@ -493,6 +493,12 @@ else()
         target_link_libraries(${NX_GAME} PRIVATE ${NX_GAME_MODULES} xinput xaudio2 ole32 psapi winhttp ws2_32 secur32 crypt32 bcrypt)
     endif()
     if(WIN32)
+        # GUI subsystem: no empty console window when starting Super3D.exe; logs still go to nx.log.
+        set_target_properties(${NX_GAME} PROPERTIES WIN32_EXECUTABLE TRUE)
+        if(MSVC)
+            # platform_win.cpp defines int main(), so keep the CRT's main startup.
+            target_link_options(${NX_GAME} PRIVATE /ENTRY:mainCRTStartup)
+        endif()
         target_link_libraries(${NX_GAME} PRIVATE SDL3::SDL3-static)
         # Switch 2 controllers over Bluetooth LE (runtime/src/switch2/): WinRT through its C ABI, whose headers come
         # with llvm-mingw; other Windows toolchains get a stub (no such controllers, everything else as before).

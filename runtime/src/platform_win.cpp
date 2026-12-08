@@ -447,6 +447,7 @@ static overlay::Settings to_overlay(const PcMenuState& s) {
         o.mouse_left_action = s.mouse_left_action, o.mouse_right_action = s.mouse_right_action,
         o.camera_sensitivity = s.camera_sensitivity, o.fov_scale = s.fov_scale, o.wiiu_physics = s.wiiu_physics,
         o.analog_360 = s.analog_360, o.cheat_inf_time = s.cheat_inf_time, o.cheat_999_lives = s.cheat_999_lives,
+        o.cheat_max_green_stars = s.cheat_max_green_stars, o.cheat_invincibility = s.cheat_invincibility,
         o.cheat_disable_dof = s.cheat_disable_dof;
     o.controller_preset = s.controller_preset, o.button_icons = s.button_icons, o.muted = s.muted,
         o.mute_in_background = s.mute_in_background, o.pause_in_background = s.pause_in_background, o.fullscreen = s.fullscreen;
@@ -482,6 +483,7 @@ static PcMenuState from_overlay(const overlay::Settings& o) {
         s.mouse_left_action = o.mouse_left_action, s.mouse_right_action = o.mouse_right_action,
         s.camera_sensitivity = o.camera_sensitivity, s.fov_scale = o.fov_scale, s.wiiu_physics = o.wiiu_physics,
         s.analog_360 = o.analog_360, s.cheat_inf_time = o.cheat_inf_time, s.cheat_999_lives = o.cheat_999_lives,
+        s.cheat_max_green_stars = o.cheat_max_green_stars, s.cheat_invincibility = o.cheat_invincibility,
         s.cheat_disable_dof = o.cheat_disable_dof;
     s.controller_preset = o.controller_preset, s.button_icons = o.button_icons, s.muted = o.muted,
         s.mute_in_background = o.mute_in_background, s.pause_in_background = o.pause_in_background, s.fullscreen = o.fullscreen;
@@ -630,6 +632,8 @@ static void save_pc_settings() {
          << "\nanalog_360=" << g_pc_settings.analog_360
          << "\ncheat_inf_time=" << g_pc_settings.cheat_inf_time
          << "\ncheat_999_lives=" << g_pc_settings.cheat_999_lives
+         << "\ncheat_max_green_stars=" << g_pc_settings.cheat_max_green_stars
+         << "\ncheat_invincibility=" << g_pc_settings.cheat_invincibility
          << "\ncheat_disable_dof=" << g_pc_settings.cheat_disable_dof
          << "\ndiscord_rpc=" << g_pc_settings.discord_rpc
          << "\ncontroller_preset=" << g_pc_settings.controller_preset
@@ -739,6 +743,8 @@ static bool parse_pc_settings_file(const std::filesystem::path& ini_path, PcMenu
         else if (std::sscanf(line.c_str(), "analog_360=%d", &value) == 1) state.analog_360 = value != 0;
         else if (std::sscanf(line.c_str(), "cheat_inf_time=%d", &value) == 1) state.cheat_inf_time = value != 0;
         else if (std::sscanf(line.c_str(), "cheat_999_lives=%d", &value) == 1) state.cheat_999_lives = value != 0;
+        else if (std::sscanf(line.c_str(), "cheat_max_green_stars=%d", &value) == 1) state.cheat_max_green_stars = value != 0;
+        else if (std::sscanf(line.c_str(), "cheat_invincibility=%d", &value) == 1) state.cheat_invincibility = value != 0;
         else if (std::sscanf(line.c_str(), "cheat_disable_dof=%d", &value) == 1) state.cheat_disable_dof = value != 0;
         else if (std::sscanf(line.c_str(), "discord_rpc=%d", &value) == 1) state.discord_rpc = value != 0;
         else if (std::sscanf(line.c_str(), "keyboard_separate=%d", &value) == 1) state.keyboard_separate = value != 0;
@@ -1387,6 +1393,7 @@ static std::atomic<uint64_t> g_mouse_right_pulse_until_ns{0};
 static std::atomic<uint64_t> g_mouse_wheel_left_until_ns{0};
 static std::atomic<uint64_t> g_mouse_wheel_right_until_ns{0};
 static std::atomic<uint64_t> g_mouse_item_bar_until_ns{0};
+static std::atomic<bool> g_bf_item_bar_enabled{false};
 static std::atomic<bool> g_mouse_has_pos{false};
 static std::atomic<bool> g_raw_mouse_registered{false};
 
@@ -1525,7 +1532,8 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
                 const uint64_t now_ns = monotonic_ns();
                 g_mouse_right_btn_held.store(true, std::memory_order_relaxed);
                 g_mouse_right_pulse_until_ns.store(now_ns + 40'000'000ull, std::memory_order_relaxed);
-                if (g_mouse_right_action.load(std::memory_order_relaxed) == 2) {
+                if (g_mouse_right_action.load(std::memory_order_relaxed) == 2 &&
+                    g_bf_item_bar_enabled.load(std::memory_order_relaxed)) {
                     const uint64_t cur = g_mouse_item_bar_until_ns.load(std::memory_order_relaxed);
                     g_mouse_item_bar_until_ns.store((cur && now_ns < cur) ? 0ull : (now_ns + 8'000'000'000ull),
                                                     std::memory_order_relaxed);
@@ -2530,6 +2538,11 @@ void set_direct_mouse_camera(bool enabled) {
     g_direct_mouse_camera.store(enabled, std::memory_order_relaxed);
 }
 
+void set_bf_item_bar_enabled(bool enabled) {
+    g_bf_item_bar_enabled.store(enabled, std::memory_order_relaxed);
+    if (!enabled) g_mouse_item_bar_until_ns.store(0, std::memory_order_relaxed);
+}
+
 bool take_mouse_camera_delta(int& dx, int& dy, float& sensitivity) {
     if (!mouse_camera_active()) {
         g_mouse_cam_dx.store(0, std::memory_order_relaxed);
@@ -2596,11 +2609,13 @@ void read_pad(PadState& p) {
         if (dx != 0 || dy != 0) {
             const float sens = float(std::clamp(g_mouse_sensitivity.load(std::memory_order_relaxed), 10, 500)) / 100.0f;
             const float dlen = std::sqrt(float(dx) * float(dx) + float(dy) * float(dy));
-            const float scale = (float(kStickMax) / 2.5f) * sens;
-            constexpr float kMinStick = float(kStickMax) * 0.45f;
-            const float out_mag = std::min(float(kStickMax), kMinStick + dlen * scale);
-            p.rx = int32_t(std::clamp(int64_t(p.rx) + std::lround((float(dx) / dlen) * out_mag), int64_t(-kStickMax), int64_t(kStickMax)));
-            p.ry = int32_t(std::clamp(int64_t(p.ry) + std::lround((-float(dy) / dlen) * out_mag), int64_t(-kStickMax), int64_t(kStickMax)));
+            if (dlen >= 2.0f) {
+                const float scale = (float(kStickMax) / 32.0f) * sens;
+                constexpr float kMinStick = float(kStickMax) * 0.12f;
+                const float out_mag = std::min(float(kStickMax), kMinStick + dlen * scale);
+                p.rx = int32_t(std::clamp(int64_t(p.rx) + std::lround((float(dx) / dlen) * out_mag), int64_t(-kStickMax), int64_t(kStickMax)));
+                p.ry = int32_t(std::clamp(int64_t(p.ry) + std::lround((-float(dy) / dlen) * out_mag), int64_t(-kStickMax), int64_t(kStickMax)));
+            }
         }
         hold_rx = hold_ry = 0;
         hold_until_ns = 0;
@@ -2905,6 +2920,13 @@ static std::wstring utf16(const std::string& s) {
     std::wstring w(size_t(std::max(1, n)) - 1, L'\0');
     MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, w.data(), n);
     return w;
+}
+
+void show_fatal_error(const char* message) {
+    if (!message || !*message || std::getenv("NX_HEADLESS")) return;
+    std::wstring body = utf16(message);
+    body += L"\n\nSee nx.log in your data folder for details.";
+    MessageBoxW(nx::g_window, body.c_str(), L"Super3D - Fatal Error", MB_OK | MB_ICONERROR);
 }
 
 void pick_folder(const std::string& title, const std::string& start, std::function<void(std::string)> done) {

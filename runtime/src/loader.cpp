@@ -162,6 +162,7 @@ void fatal(const char* fmt, ...) {
     vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
     log("FATAL: %s", buf);
+    plat::show_fatal_error(buf);
     plat::exit_process(1);
 }
 

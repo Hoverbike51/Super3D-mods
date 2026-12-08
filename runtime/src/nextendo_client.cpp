@@ -532,11 +532,24 @@ bool fetch_nex_token_locked() {
     if (g_access_token.empty() || g_client_id.empty()) return false;
     uint32_t st = 0;
     std::string body;
-    const std::string hdrs =
-        "Authorization: Bearer " + g_access_token + "\r\nX-Nextendo-Client-Id: " + g_client_id + "\r\n";
-    if (!http_request("GET", "/api/nex-token", hdrs, "", st, body)) {
+    auto query = [&]() {
+        const std::string hdrs =
+            "Authorization: Bearer " + g_access_token + "\r\nX-Nextendo-Client-Id: " + g_client_id + "\r\n";
+        return http_request("GET", "/api/nex-token", hdrs, "", st, body);
+    };
+    if (!query()) {
         g_last_error = "Network error contacting Nextendo /api/nex-token";
+        log("nextendo: %s", g_last_error.c_str());
         return false;
+    }
+    if (st == 401 && refresh_oauth_token_locked()) {
+        body.clear();
+        st = 0;
+        if (!query()) {
+            g_last_error = "Network error contacting Nextendo /api/nex-token";
+            log("nextendo: %s", g_last_error.c_str());
+            return false;
+        }
     }
     if (st == 200) {
         const std::string tok = json_get_string(body, "nex_token");
@@ -557,6 +570,7 @@ bool fetch_nex_token_locked() {
         }
     }
     g_last_error = "Nextendo /api/nex-token failed (HTTP " + std::to_string(st) + ")";
+    log("nextendo: %s", g_last_error.c_str());
     return false;
 }
 
@@ -724,7 +738,11 @@ std::string get_baas_id_token(const std::string& game_version) {
     std::lock_guard lk(g_mu);
     const int64_t now = std::time(nullptr);
     if (g_nex_token.empty() || now + 60 >= g_nex_expires_at) {
-        if (!g_access_token.empty()) fetch_nex_token_locked();
+        const bool ok = !g_access_token.empty() && fetch_nex_token_locked();
+        if (!ok && g_nex_expires_at > 0 && now >= g_nex_expires_at) {
+            log("nextendo: nex_token expired and refresh failed (%s)", g_last_error.c_str());
+            return {};
+        }
     }
     if (g_nex_token.empty() || g_pid == 0) return {};
     if (!g_cached_jwt.empty() && now + 300 < g_cached_jwt_exp) return g_cached_jwt;
