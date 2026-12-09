@@ -56,11 +56,13 @@ float render_scale_for(const Texture& texture) {
         texture.uw ? std::max(1u, uint32_t(std::lround(double(texture.width) / double(uw_factor()))))
                    : texture.width;
     const int64_t ratio_width = int64_t(base_width) * 9, ratio_height = int64_t(texture.height) * 16;
-    // Dynamic-resolution and padded scene targets (e.g. SM3DW's 1584x936 / 792x468 / 396x234) sit slightly off
-    // exact 16:9 (~1.69 vs 1.78). Allow ~9% tolerance around 16:9 so they still count as wide scene targets and don't
-    // fall into shadow_depth scaling while keeping 1:1 and 2:1 shadow maps excluded.
-    const int64_t tol = std::max<int64_t>(16, (int64_t(texture.height) * 3) / 2);
-    const bool wide = texture.uw || std::abs(ratio_width - ratio_height) <= tol;
+    // Dynamic-resolution and padded scene targets (e.g. SM3DW's 1584x936 / 1584x1016 / 792x508 / 396x254) sit
+    // slightly taller than exact 16:9 (~1.56-1.69 vs 1.78). Allow up to 2.5*height on the tall side (while keeping
+    // 4:3 = 4*height and 1:1 = 7*height excluded) and 1.5*height on the wide side (keeping 2:1 = 2*height excluded).
+    const int64_t diff = ratio_width - ratio_height;
+    const int64_t wide_tol = std::max<int64_t>(16, (int64_t(texture.height) * 3) / 2);
+    const int64_t tall_tol = std::max<int64_t>(16, (int64_t(texture.height) * 5) / 2);
+    const bool wide = texture.uw || (diff <= wide_tol && -diff <= tall_tol);
     const bool is_wonder = nx::game::kInfo.program_id == 0x010015100B514000ull;
     // Wonder's D24 shadow maps (NVN format 0x32) are square and track the guest's dynamic scene size
     // at about 16/15 of its width. Other games (e.g. SM3DW) use non-16:9 depth/depth-stencil shadow maps
@@ -80,11 +82,12 @@ float render_scale_for(const Texture& texture) {
         return scene_scale;
     }
     if (shadow_depth) return (float(target_width) / 1920.0f) * shadow_mult;
-    // Keep small post-process blur/bloom/glare targets (e.g. 480x270..60x33 and the 960x540 5-mip bloom chain)
-    // at 1x scale: their blur shaders read 1x UV tap offsets from game UBOs, so scaling them skips texels at 4K
-    // and produces a dot-grid halo around bright lights (Issue #74).
+    // Keep small post-process blur/bloom/glare targets (e.g. 240x136..30x17 and the 480x272 / 960x540 mipmapped
+    // bloom chains) at 1x scale: their blur shaders read 1x UV tap offsets from game UBOs, so scaling them skips
+    // texels at 4K and produces a dot-grid halo around bright lights (Issue #74), while leaving single-level
+    // 480x270 DoF targets scaled with the scene.
     const bool small_blur_rt =
-        (texture.format == 0x3f) && (base_width <= 480 || (base_width <= 960 && texture.levels >= 4));
+        (texture.format == 0x3f) && (base_width <= 240 || (base_width <= 960 && texture.levels >= 4));
     if (eligible && wide && !small_blur_rt) {
         if (base_width >= 1280) return float(target_width) / float(base_width);
         return scene_scale;
