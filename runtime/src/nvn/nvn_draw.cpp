@@ -278,7 +278,9 @@ void begin_rendering(VkCommandBuffer cb, const Targets& t) {
         g_pass_images[k] = img;
         if (!img) continue;
         if (img->layout == VK_IMAGE_LAYOUT_UNDEFINED && !load_undefined) fresh |= 1u << k;
-        transition(cb, *img, VK_IMAGE_LAYOUT_GENERAL);  // rendered images stay GENERAL (sampled while rendered)
+        const VkImageLayout col_layout =
+            image_optimal_layout(*img) ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+        transition(cb, *img, col_layout);
         img->rendered = true;
         uint32_t level = std::min<uint32_t>(t.views.level[k], img->levels - 1);
         formats[k] = view_format(*img, t.views.format[k]);
@@ -293,7 +295,7 @@ void begin_rendering(VkCommandBuffer cb, const Targets& t) {
             log("cubes: render into %llx level %u layer %u (%ux%u, %u levels, %u layers) view %s",
                 (unsigned long long)t.colors[k], level, t.views.layer[k], img->width, img->height, img->levels,
                 img->layers, colors[k].imageView == img->view ? "WHOLE IMAGE (fallback)" : "ok");
-        colors[k].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        colors[k].imageLayout = col_layout;
         colors[k].loadOp = fresh >> k & 1 ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
         colors[k].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         extent = {std::min(extent.width, std::max(1u, img->width >> level)),
@@ -304,7 +306,9 @@ void begin_rendering(VkCommandBuffer cb, const Targets& t) {
     if (dimg && dimg->aspect != VK_IMAGE_ASPECT_COLOR_BIT) {
         if (dimg->layout == VK_IMAGE_LAYOUT_UNDEFINED && !load_undefined) fresh |= 1u << 8;
         const bool shadow_opt = !render_pass_objects() && t.color_count == 0 && dimg->aspect == VK_IMAGE_ASPECT_DEPTH_BIT;
-        const VkImageLayout dlayout = shadow_opt ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+        const VkImageLayout dlayout = (shadow_opt || image_optimal_layout(*dimg))
+                                          ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+                                          : VK_IMAGE_LAYOUT_GENERAL;
         transition(cb, *dimg, dlayout);
         dimg->rendered = true;
         uint32_t level = std::min<uint32_t>(t.views.level[8], dimg->levels - 1);
@@ -587,6 +591,25 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     if (g_rendering && (need_break || targets_changed)) {
         (targets_changed ? g_stats.breaks_targets : g_stats.breaks_textures)++;
         draw_end_rendering(cb, 1);
+    }
+
+    if (optimal_layouts_on()) {
+        auto check_feedback = [&](GpuImage* att) {
+            if (!att || att->stay_general) return;
+            for (const auto& r : replay::g_textures.resolved) {
+                if (r.image == att) {
+                    att->stay_general = true;
+                    if (g_rendering) {
+                        g_stats.breaks_textures++;
+                        draw_end_rendering(cb, 1);
+                    }
+                    break;
+                }
+            }
+        };
+        for (uint32_t k = 0; k < tt.color_count; k++)
+            if (tt.colors[k]) check_feedback(image_of(tt.colors[k]));
+        if (tt.depth) check_feedback(image_of(tt.depth));
     }
 
     build_sets(cb, *shaders, layout, target_scale);

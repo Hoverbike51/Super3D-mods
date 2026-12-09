@@ -200,52 +200,76 @@ Upload texture_staging(uint64_t size) {
     return upload_alloc(size, 16);
 }
 
-// glslc of runtime/shaders/astc_decode.comp, compiled by the build (CMakeLists.txt).
+// glslc of runtime/shaders/astc_decode.comp and bc3_encode.comp, compiled by the build (CMakeLists.txt).
 const uint32_t kAstcDecode[] = {
 #include "astc_decode.comp.inc"
+};
+const uint32_t kBc3Encode[] = {
+#include "bc3_encode.comp.inc"
 };
 
 struct AstcPush {
     uint32_t width, height, slices, bw, bh, srgb, in_word, out_word;
 };
 
-struct AstcPipeline {
+struct Bc3Push {
+    uint32_t width, height, slices, in_word, out_word;
+};
+
+struct ComputeStagePipeline {
     VkDescriptorSetLayout set = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
 };
 
-// Made on first use; null if the device refused it (ASTC is then decoded on the CPU).
-const AstcPipeline* astc_pipeline() {
-    static AstcPipeline p;
-    static bool made = false;
-    if (made) return p.pipeline ? &p : nullptr;
-    made = true;
+bool init_compute_pipeline(ComputeStagePipeline& p, const uint32_t* code, size_t code_bytes, uint32_t push_bytes,
+                           const char* label) {
     VkDevice d = vk_device();
     VkDescriptorSetLayoutBinding b[2] = {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
                                          {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
     VkDescriptorSetLayoutCreateInfo sci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     sci.bindingCount = 2, sci.pBindings = b;
-    VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(AstcPush)};
+    VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, push_bytes};
     VkPipelineLayoutCreateInfo lci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     lci.setLayoutCount = 1, lci.pSetLayouts = &p.set, lci.pushConstantRangeCount = 1, lci.pPushConstantRanges = &push;
     VkShaderModuleCreateInfo mci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    mci.codeSize = sizeof kAstcDecode, mci.pCode = kAstcDecode;
+    mci.codeSize = code_bytes, mci.pCode = code;
     VkShaderModule module = VK_NULL_HANDLE;
     if (p_vkCreateDescriptorSetLayout(d, &sci, nullptr, &p.set) != VK_SUCCESS ||
         p_vkCreatePipelineLayout(d, &lci, nullptr, &p.layout) != VK_SUCCESS ||
         p_vkCreateShaderModule(d, &mci, nullptr, &module) != VK_SUCCESS) {
-        log("nvn/vk: ASTC decode shader rejected: decoded on the CPU");
-        return nullptr;
+        log("nvn/vk: %s shader rejected: using CPU fallback", label);
+        return false;
     }
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, module, "main"};
     ci.layout = p.layout;
     if (p_vkCreateComputePipelines(d, pipeline_cache(), 1, &ci, nullptr, &p.pipeline) != VK_SUCCESS) {
-        log("nvn/vk: ASTC decode pipeline failed: decoded on the CPU");
+        log("nvn/vk: %s pipeline failed: using CPU fallback", label);
         p.pipeline = VK_NULL_HANDLE;
     }
     p_vkDestroyShaderModule(d, module, nullptr);
+    return p.pipeline != VK_NULL_HANDLE;
+}
+
+// Made on first use; null if the device refused it (ASTC is then decoded on the CPU).
+const ComputeStagePipeline* astc_pipeline() {
+    static ComputeStagePipeline p;
+    static bool made = false;
+    if (!made) {
+        made = true;
+        init_compute_pipeline(p, kAstcDecode, sizeof kAstcDecode, sizeof(AstcPush), "ASTC decode");
+    }
+    return p.pipeline ? &p : nullptr;
+}
+
+const ComputeStagePipeline* bc3_pipeline() {
+    static ComputeStagePipeline p;
+    static bool made = false;
+    if (!made) {
+        made = true;
+        init_compute_pipeline(p, kBc3Encode, sizeof kBc3Encode, sizeof(Bc3Push), "BC3 encode");
+    }
     return p.pipeline ? &p : nullptr;
 }
 
@@ -267,7 +291,7 @@ bool decode_astc_gpu(VkCommandBuffer cb, uint32_t format, const std::vector<uint
         return nvidia_pascal;
     }();
     static uint64_t textures = 0, bytes = 0, ns = 0;
-    const AstcPipeline* p = cpu ? nullptr : astc_pipeline();
+    const ComputeStagePipeline* p = cpu ? nullptr : astc_pipeline();
     if (!p) return false;
     const uint64_t t0 = plat::monotonic_ns();
     std::vector<LinearLevel> out = rgba_levels(levels, layers, size);
@@ -310,6 +334,53 @@ bool decode_astc_gpu(VkCommandBuffer cb, uint32_t format, const std::vector<uint
     if (++textures % 200 == 1)
         log("nvn/vk: ASTC decoded on the GPU: %llu textures, %.1f MB, %.1f ms to stage and record",
             (unsigned long long)textures, double(bytes) / 1e6, double(ns) / 1e6);
+    return true;
+}
+
+bool encode_bc3_gpu(VkCommandBuffer cb, const Upload& rgba_u, uint64_t rgba_size, std::vector<LinearLevel>& levels,
+                    uint32_t layers, Upload& out_u, uint64_t& out_size) {
+    const ComputeStagePipeline* p = bc3_pipeline();
+    if (!p) return false;
+    std::vector<LinearLevel> out = levels;
+    uint64_t total = 0;
+    for (LinearLevel& l : out) {
+        l.width_blocks = (l.width + 3) / 4;
+        l.height_blocks = (l.height + 3) / 4;
+        l.layer_size = uint64_t(l.width_blocks) * l.height_blocks * 16;
+        l.offset = total;
+        total += (l.layer_size * layers + 15) & ~15ull;
+    }
+    out_size = total;
+    out_u = texture_staging(out_size);
+    const uint64_t in_base = rgba_u.offset & ~255ull, out_base = out_u.offset & ~255ull;
+    VkDescriptorSet set = descriptor_set(p->set);
+    VkDescriptorBufferInfo bi[2] = {{rgba_u.buffer, in_base, rgba_u.offset - in_base + rgba_size},
+                                    {out_u.buffer, out_base, out_u.offset - out_base + out_size}};
+    VkWriteDescriptorSet w[2] = {};
+    for (uint32_t k = 0; k < 2; k++) {
+        w[k].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[k].dstSet = set, w[k].dstBinding = k, w[k].descriptorCount = 1;
+        w[k].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, w[k].pBufferInfo = &bi[k];
+    }
+    p_vkUpdateDescriptorSets(vk_device(), 2, w, 0, nullptr);
+    VkMemoryBarrier pre{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    pre.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, pre.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &pre,
+                           0, nullptr, 0, nullptr);
+    p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pipeline);
+    p_vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->layout, 0, 1, &set, 0, nullptr);
+    for (size_t k = 0; k < levels.size(); k++) {
+        Bc3Push pc{levels[k].width, levels[k].height, layers,
+                   uint32_t((rgba_u.offset - in_base + levels[k].offset) / 4),
+                   uint32_t((out_u.offset - out_base + out[k].offset) / 4)};
+        p_vkCmdPushConstants(cb, p->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+        p_vkCmdDispatch(cb, (out[k].width_blocks + 7) / 8, (out[k].height_blocks + 7) / 8, layers);
+    }
+    VkMemoryBarrier post{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    post.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, post.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &post, 0,
+                           nullptr, 0, nullptr);
+    levels.swap(out);
     return true;
 }
 
@@ -455,13 +526,20 @@ void upload_texture(VkCommandBuffer cb, const Texture& t, GpuImage& img) {
     bool gpu_decoded = false;  // the texels are in u already
     if (astc_decoded(t.format)) {  // RGBA8 texels from here on
         if (img.format == VK_FORMAT_BC3_UNORM_BLOCK || img.format == VK_FORMAT_BC3_SRGB_BLOCK) {
-            // Low-VRAM profile: BC3 is encoded from the CPU decode (the GPU decoder writes RGBA8 only).
-            decode_astc(t.format, linear, levels, layers, bw, bh);
-            transcode_astc_to_bc3(linear, levels, layers);
+            Upload rgba_u;
+            uint64_t rgba_staged = 0;
+            if (decode_astc_gpu(cb, t.format, linear, levels, layers, bw, bh, rgba_u, rgba_staged) &&
+                encode_bc3_gpu(cb, rgba_u, rgba_staged, levels, layers, u, staged)) {
+                gpu_decoded = true;
+            } else {
+                decode_astc(t.format, linear, levels, layers, bw, bh);
+                transcode_astc_to_bc3(linear, levels, layers);
+            }
             bw = bh = 4, bytes = host_bytes = 16;
             static uint64_t bc3_textures = 0;
             if (++bc3_textures == 1 || bc3_textures % 500 == 0)
-                log("nvn/vk: ASTC textures transcoded to BC3 for low-VRAM profile: %llu", (unsigned long long)bc3_textures);
+                log("nvn/vk: ASTC textures transcoded to BC3 (%s): %llu", gpu_decoded ? "GPU" : "CPU",
+                    (unsigned long long)bc3_textures);
         } else {
             gpu_decoded = decode_astc_gpu(cb, t.format, linear, levels, layers, bw, bh, u, staged);
             if (!gpu_decoded) decode_astc(t.format, linear, levels, layers, bw, bh);

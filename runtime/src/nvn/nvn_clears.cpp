@@ -151,16 +151,18 @@ bool clears_transfer(VkCommandBuffer cb, const Targets& t) {
     for (uint32_t k = 0; k < 9; k++) {
         GpuImage* img = imgs[k];
         if (!img) continue;
-        transition(cb, *img, VK_IMAGE_LAYOUT_GENERAL);  // as begin_rendering: rendered images stay GENERAL
+        const VkImageLayout cl =
+            image_optimal_layout(*img) ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+        transition(cb, *img, cl);
         img->rendered = true;
         uint32_t level = std::min<uint32_t>(t.views.level[k], img->levels - 1);
         uint32_t layer = std::min<uint32_t>(t.views.layer[k], img->layers - 1);
         if (k < 8) {
             VkImageSubresourceRange r{VK_IMAGE_ASPECT_COLOR_BIT, level, 1, layer, 1};
-            p_vkCmdClearColorImage(cb, img->image, VK_IMAGE_LAYOUT_GENERAL, &g_pending.color[k].color, 1, &r);
+            p_vkCmdClearColorImage(cb, img->image, cl, &g_pending.color[k].color, 1, &r);
         } else {
             VkImageSubresourceRange r{g_pending.ds, level, 1, layer, 1};
-            p_vkCmdClearDepthStencilImage(cb, img->image, VK_IMAGE_LAYOUT_GENERAL, &g_pending.depth.depthStencil, 1, &r);
+            p_vkCmdClearDepthStencilImage(cb, img->image, cl, &g_pending.depth.depthStencil, 1, &r);
         }
     }
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -271,13 +273,15 @@ void draw_clear(VkCommandBuffer cb, const Targets& t, const Cmd& c) {
         // The pass is smaller than this target (a larger shared depth buffer): clear all of it, outside the pass.
         g_scissor_lost += scissored, g_mask_fallback += masked;
         draw_end_rendering(cb, 4);
-        transition(cb, *img, VK_IMAGE_LAYOUT_GENERAL);
+        const VkImageLayout cl =
+            image_optimal_layout(*img) ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+        transition(cb, *img, cl);
         VkImageSubresourceRange r{a.aspectMask, std::min<uint32_t>(level, img->levels - 1), 1,
                                   std::min<uint32_t>(color ? t.views.layer[c.n] : t.views.layer[8], img->layers - 1), 1};
         if (color)
-            p_vkCmdClearColorImage(cb, img->image, VK_IMAGE_LAYOUT_GENERAL, &a.clearValue.color, 1, &r);
+            p_vkCmdClearColorImage(cb, img->image, cl, &a.clearValue.color, 1, &r);
         else
-            p_vkCmdClearDepthStencilImage(cb, img->image, VK_IMAGE_LAYOUT_GENERAL, &a.clearValue.depthStencil, 1, &r);
+            p_vkCmdClearDepthStencilImage(cb, img->image, cl, &a.clearValue.depthStencil, 1, &r);
         return;
     }
     if (masked && mask_clear(cb, t, c.n, c.mask & 0xF, c.f, rect)) {

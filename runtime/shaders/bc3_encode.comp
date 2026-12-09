@@ -1,0 +1,135 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(push_constant) uniform Push {
+    uint width;
+    uint height;
+    uint slices;
+    uint in_word;
+    uint out_word;
+} pc;
+
+layout(set = 0, binding = 0) readonly buffer InBuf { uint in_words[]; };
+layout(set = 0, binding = 1) writeonly buffer OutBuf { uint out_words[]; };
+
+uint pack_565(uint r, uint g, uint b) {
+    return ((r >> 3u) << 11u) | ((g >> 2u) << 5u) | (b >> 3u);
+}
+
+void main() {
+    uint bx = gl_GlobalInvocationID.x;
+    uint by = gl_GlobalInvocationID.y;
+    uint slice = gl_GlobalInvocationID.z;
+    uint blocks_x = (pc.width + 3u) >> 2u;
+    uint blocks_y = (pc.height + 3u) >> 2u;
+    if (bx >= blocks_x || by >= blocks_y || slice >= pc.slices) return;
+
+    uint slice_base = pc.in_word + slice * pc.width * pc.height;
+    uint px[16];
+    uint pr[16];
+    uint pg[16];
+    uint pb[16];
+    uint pa[16];
+
+    uint amin = 255u;
+    uint amax = 0u;
+    for (uint y = 0u; y < 4u; ++y) {
+        uint sy = min(by * 4u + y, pc.height - 1u);
+        uint row_base = slice_base + sy * pc.width;
+        for (uint x = 0u; x < 4u; ++x) {
+            uint sx = min(bx * 4u + x, pc.width - 1u);
+            uint idx = y * 4u + x;
+            uint v = in_words[row_base + sx];
+            px[idx] = v;
+            pr[idx] = v & 0xffu;
+            pg[idx] = (v >> 8u) & 0xffu;
+            pb[idx] = (v >> 16u) & 0xffu;
+            uint a = (v >> 24u) & 0xffu;
+            pa[idx] = a;
+            amin = min(amin, a);
+            amax = max(amax, a);
+        }
+    }
+
+    uint ap[8];
+    ap[0] = amax;
+    ap[1] = amin;
+    for (int i = 1; i <= 6; ++i) {
+        ap[i + 1] = (uint(6 - i) * amax + uint(i - 1) * amin) / 5u;
+    }
+
+    uint ai_lo = 0u;
+    uint ai_hi = 0u;
+    for (int i = 0; i < 16; ++i) {
+        uint best = 0u;
+        int best_err = 0x7fffffff;
+        int a = int(pa[i]);
+        for (uint j = 0u; j < 8u; ++j) {
+            int d = a - int(ap[j]);
+            int err = d * d;
+            if (err < best_err) {
+                best_err = err;
+                best = j;
+            }
+        }
+        uint bit = uint(i) * 3u;
+        if (bit < 32u) {
+            ai_lo |= best << bit;
+            if (bit > 29u) ai_hi |= best >> (32u - bit);
+        } else {
+            ai_hi |= best << (bit - 32u);
+        }
+    }
+
+    uint w0 = amax | (amin << 8u) | ((ai_lo & 0xffffu) << 16u);
+    uint w1 = (ai_lo >> 16u) | ((ai_hi & 0xffffu) << 16u);
+
+    uint lo = 0u;
+    uint hi = 0u;
+    uint lum_lo = 299u * pr[0] + 587u * pg[0] + 114u * pb[0];
+    uint lum_hi = lum_lo;
+    for (uint i = 1u; i < 16u; ++i) {
+        uint lum = 299u * pr[i] + 587u * pg[i] + 114u * pb[i];
+        if (lum < lum_lo) { lum_lo = lum; lo = i; }
+        if (lum > lum_hi) { lum_hi = lum; hi = i; }
+    }
+
+    uint c0 = pack_565(pr[hi], pg[hi], pb[hi]);
+    uint c1 = pack_565(pr[lo], pg[lo], pb[lo]);
+    if (c0 <= c1) {
+        if (c0 < 0xffffu) c0 = c1 + 1u;
+        else c1 = c0 - 1u;
+    }
+
+    ivec3 col0 = ivec3(int((c0 >> 11u) & 31u) * 255 / 31, int((c0 >> 5u) & 63u) * 255 / 63, int(c0 & 31u) * 255 / 31);
+    ivec3 col1 = ivec3(int((c1 >> 11u) & 31u) * 255 / 31, int((c1 >> 5u) & 63u) * 255 / 63, int(c1 & 31u) * 255 / 31);
+    ivec3 pal[4];
+    pal[0] = col0;
+    pal[1] = col1;
+    pal[2] = (2 * col0 + col1) / 3;
+    pal[3] = (col0 + 2 * col1) / 3;
+
+    uint ci = 0u;
+    for (uint i = 0u; i < 16u; ++i) {
+        ivec3 pcol = ivec3(int(pr[i]), int(pg[i]), int(pb[i]));
+        uint best = 0u;
+        int best_err = 0x7fffffff;
+        for (uint j = 0u; j < 4u; ++j) {
+            ivec3 d = pcol - pal[j];
+            int err = d.x * d.x + d.y * d.y + d.z * d.z;
+            if (err < best_err) {
+                best_err = err;
+                best = j;
+            }
+        }
+        ci |= best << (2u * i);
+    }
+
+    uint w2 = c0 | (c1 << 16u);
+    uint w3 = ci;
+    uint out_idx = pc.out_word + ((slice * blocks_y + by) * blocks_x + bx) * 4u;
+    out_words[out_idx + 0u] = w0;
+    out_words[out_idx + 1u] = w1;
+    out_words[out_idx + 2u] = w2;
+    out_words[out_idx + 3u] = w3;
+}

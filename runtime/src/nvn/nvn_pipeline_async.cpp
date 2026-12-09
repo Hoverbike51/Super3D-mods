@@ -1,6 +1,7 @@
 // Worker threads for pipeline compiles (nvn_pipeline_async.h).
 #include "nvn_pipeline_async.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -20,8 +21,11 @@ namespace {
 struct Pool {
     std::mutex lock;
     std::condition_variable cv;
-    std::deque<std::function<void()>> queue;
+    std::deque<std::function<void()>> batch_queue;
+    std::deque<std::function<void()>> runtime_queue;
     unsigned threads = 0;
+    unsigned runtime_max = 0;
+    unsigned runtime_active = 0;
     Pool() {
         unsigned n = std::thread::hardware_concurrency();
         // Leave cores to the game's own threads; vkCreateGraphicsPipelines scales with threads on RADV/NVIDIA.
@@ -36,26 +40,54 @@ struct Pool {
             if (!(par && par[0] == '1')) threads = 1;
         }
 #endif
+        runtime_max = n <= 8 ? 2u : (n <= 12 ? 3u : 4u);
+        if (const char* e = std::getenv("NX_ASYNC_PIPELINE_THREADS"); e && *e) {
+            int forced = std::atoi(e);
+            if (forced > 0) runtime_max = unsigned(forced);
+        }
+        runtime_max = std::clamp(runtime_max, 1u, threads);
         for (unsigned k = 0; k < threads; k++)
             std::thread([this] {
                 plat::set_thread_low_priority();
                 for (;;) {
                     std::function<void()> job;
+                    bool is_runtime = false;
                     {
                         std::unique_lock l(lock);
-                        cv.wait(l, [&] { return !queue.empty(); });
-                        job = std::move(queue.front());
-                        queue.pop_front();
+                        cv.wait(l, [&] {
+                            return !batch_queue.empty() || (!runtime_queue.empty() && runtime_active < runtime_max);
+                        });
+                        if (!batch_queue.empty()) {
+                            job = std::move(batch_queue.front());
+                            batch_queue.pop_front();
+                        } else {
+                            job = std::move(runtime_queue.front());
+                            runtime_queue.pop_front();
+                            runtime_active++;
+                            is_runtime = true;
+                        }
                     }
                     job();
+                    if (is_runtime) {
+                        std::lock_guard l(lock);
+                        runtime_active--;
+                        if (!runtime_queue.empty()) cv.notify_one();
+                    }
                 }
             }).detach();
-        log("nvn/vk: %u pipeline compile threads", threads);
+        log("nvn/vk: %u pipeline compile threads (%u max during gameplay)", threads, runtime_max);
     }
     void push(std::function<void()> job) {
         {
             std::lock_guard l(lock);
-            queue.push_back(std::move(job));
+            runtime_queue.push_back(std::move(job));
+        }
+        cv.notify_one();
+    }
+    void push_batch(std::function<void()> job) {
+        {
+            std::lock_guard l(lock);
+            batch_queue.push_back(std::move(job));
         }
         cv.notify_one();
     }
@@ -111,7 +143,7 @@ void run_parallel(std::vector<std::function<void()>>& jobs, const std::function<
     } count;
     count.left = jobs.size();
     for (auto& job : jobs)
-        pool().push([&count, &job] {
+        pool().push_batch([&count, &job] {
             job();
             std::lock_guard l(count.lock);  // notified under the lock: `count` lives on the waiting stack
             if (--count.left == 0) count.cv.notify_all();

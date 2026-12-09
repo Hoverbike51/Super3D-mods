@@ -358,7 +358,8 @@ void interpolate_model_keeper(CPU& c, uint64_t keeper, int32_t draw_buf_idx) {
     if (h.tick == g_logic_tick && (!h.moving || h.blended_frame == g_render_frame)) return;
 
     if (h.tick != g_logic_tick) {
-        const bool continuous = (h.tick != 0 && h.tick + 1 == g_logic_tick && h.bones == bones);
+        const uint32_t step = uint32_t(std::max(1, g_ticks_this_frame));
+        const bool continuous = (h.tick != 0 && h.tick < g_logic_tick && h.tick + step >= g_logic_tick && h.bones == bones);
         if (h.bones != bones) {
             h.prev.resize(floats);
             h.curr.resize(floats);
@@ -515,7 +516,8 @@ void hook_proc_frame(CPU& c) {
         g_run_calc = true;
         g_alpha = 1.0f;
         int ticks = 1;
-        if (nvn::frame_cap() < 60) {
+        const bool ff = plat::fast_forward();
+        if (ff || nvn::frame_cap() <= 60) {
             if (!g_prev_ns) {
                 g_prev_ns = now;
                 g_accum_ns = 0;
@@ -523,9 +525,11 @@ void hook_proc_frame(CPU& c) {
                 uint64_t dt = now > g_prev_ns ? now - g_prev_ns : 0;
                 g_prev_ns = now;
                 if (dt > 100'000'000ull) dt = 2 * kTickNs;
+                if (ff) dt *= 4;
                 g_accum_ns += dt;
                 ticks = 0;
-                while (g_accum_ns >= kTickNs && ticks < 2) {
+                const int max_ticks = ff ? 8 : 3;
+                while (g_accum_ns >= kTickNs && ticks < max_ticks) {
                     g_accum_ns -= kTickNs;
                     ++ticks;
                 }
@@ -535,9 +539,6 @@ void hook_proc_frame(CPU& c) {
                 }
                 if (g_accum_ns >= kTickNs) g_accum_ns = kTickNs - 1;
             }
-        } else {
-            g_prev_ns = now;
-            g_accum_ns = 0;
         }
         g_ticks_this_frame = ticks;
         ++g_render_frame;
@@ -567,15 +568,22 @@ void hook_proc_frame(CPU& c) {
     } else {
         uint64_t dt = now > g_prev_ns ? now - g_prev_ns : 0;
         g_prev_ns = now;
-        // Clamp large hitches/pauses so we never burst multiple ticks or corrupt the accumulator.
+        // Clamp large hitches/pauses so we never burst too many ticks or corrupt the accumulator.
         if (dt > 100'000'000ull) dt = kTickNs;
+        const bool ff = plat::fast_forward();
+        if (ff) dt *= 4;
         g_accum_ns += dt;
-        if (g_accum_ns >= kTickNs) {
+        int ticks = 0;
+        const int max_ticks = ff ? 8 : 3;
+        while (g_accum_ns >= kTickNs && ticks < max_ticks) {
             g_accum_ns -= kTickNs;
-            if (g_accum_ns >= 2 * kTickNs) g_accum_ns = kTickNs;
+            ++ticks;
+        }
+        if (g_accum_ns >= 2 * kTickNs) g_accum_ns = kTickNs;
+        if (ticks > 0) {
             g_run_calc = true;
-            g_ticks_this_frame = 1;
-            ++g_logic_tick;
+            g_ticks_this_frame = ticks;
+            g_logic_tick += uint32_t(ticks);
         } else {
             g_run_calc = false;
             g_ticks_this_frame = 0;
@@ -589,11 +597,11 @@ void hook_proc_frame(CPU& c) {
     g_prof_draw_ns += plat::monotonic_ns() - t_proc0;
 
     ++g_report_frames;
-    if (g_run_calc) ++g_report_ticks;
+    g_report_ticks += uint64_t(g_ticks_this_frame);
     static uint64_t speed_ns = 0;
     static uint32_t speed_ticks = 0;
     if (!speed_ns) speed_ns = now;
-    if (g_run_calc) ++speed_ticks;
+    speed_ticks += uint32_t(g_ticks_this_frame);
     if (now - speed_ns >= 1'000'000'000ull) {
         const double sec = double(now - speed_ns) / 1e9;
         plat::overlay_game_speed(double(speed_ticks) / sec / 60.0 * 100.0);
@@ -1229,8 +1237,12 @@ void hook_game_system_movement(CPU& c) {
     // before restoring/mutating camera and skeleton matrices (gpu_present + pace_present still overlap).
     if (high_fps_interp_enabled()) {
         static const bool prof_guest = std::getenv("NX_PROFILE_GUEST") != nullptr;
+        static const bool before_last = std::getenv("NX_WAIT_BEFORE_LAST") != nullptr;
         const uint64_t tw0 = prof_guest ? plat::monotonic_ns() : 0;
-        nvn::wait_submits_before_last(0);
+        if (before_last)
+            nvn::wait_submits_before_last(0);
+        else
+            nvn::wait_submits_so_far(0);
         if (prof_guest) g_prof_wait_ns += plat::monotonic_ns() - tw0;
     }
     // Always restore true camera and skeleton state before simulation or graphics replay.

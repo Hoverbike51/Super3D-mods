@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 // NVNformat -> VkFormat (docs/nvn/API.md). The NVN values index the SDK driver's own format table (sdk+d34198,
@@ -9,6 +10,7 @@
 //   4x4..12x12 (linear then sRGB), BGR(A) orders.
 // The Apple M1 has no D24 formats: D24 becomes D32 float (same range for the game's 0..1 depths).
 #include "nvn.h"
+#include "platform.h"
 
 namespace nx::nvn {
 
@@ -77,18 +79,34 @@ bool g_astc_native = true;
 uint32_t g_astc_decode = 3;  // bit 0 linear ASTC formats, bit 1 sRGB ones: decoded when not native (bisecting)
 uint32_t g_astc_list[8] = {}, g_astc_listed = 0;  // NX_ASTC_DECODE=<hex format>,...: only those (bisecting)
 bool g_astc_bc3 = false;
+bool g_astc_bc3_auto = false;
 
 }  // namespace
 
 // Without textureCompressionASTC_LDR (NVIDIA, AMD) ASTC textures are RGBA8 images, decoded at upload (nvn_astc.cpp).
 // NX_ASTC_DECODE=linear|srgb decodes only that half on a GPU that has ASTC (bisecting).
-void set_astc_native(bool native, bool bc_supported) {
+void set_astc_native(bool native, bool bc_supported, bool integrated) {
     g_astc_native = native;
-    const char* low_vram = std::getenv("NX_LOW_VRAM_PROFILE");
-    g_astc_bc3 = !native && bc_supported && low_vram && low_vram[0] == '1';
-    if (g_astc_bc3) log("nvn/vk: Low VRAM profile: ASTC will be transcoded to BC3 (textureCompressionBC available)");
-    else if (low_vram && low_vram[0] == '1' && !native && !bc_supported)
-        log("nvn/vk: Low VRAM profile requested but BC texture compression is unavailable; using RGBA8 ASTC fallback");
+    const char* low_vram_profile = std::getenv("NX_LOW_VRAM_PROFILE");
+    const char* low_vram = std::getenv("NX_LOW_VRAM");
+    const char* astc_bc3 = std::getenv("NX_ASTC_BC3");
+    const bool env_off = astc_bc3 && astc_bc3[0] == '0';
+    const bool env_on = (low_vram_profile && low_vram_profile[0] == '1') ||
+                        (low_vram && low_vram[0] == '1') ||
+                        (astc_bc3 && astc_bc3[0] == '1');
+    bool disabled_marker = false;
+    if (FILE* f = plat::fopen_utf8(plat::data_root() + "/astc_bc3_disabled", "rb")) {
+        std::fclose(f);
+        disabled_marker = true;
+    }
+    g_astc_bc3_auto = !native && bc_supported && !env_off && !env_on && integrated && !disabled_marker;
+    g_astc_bc3 = !native && bc_supported && !env_off && (env_on || g_astc_bc3_auto);
+    if (g_astc_bc3_auto)
+        log("nvn/vk: integrated GPU detected: ASTC->BC3 (GPU) enabled by default (NX_ASTC_BC3=0 to disable)");
+    else if (g_astc_bc3)
+        log("nvn/vk: ASTC will be transcoded to BC3 (textureCompressionBC available)");
+    else if (env_on && !native && !bc_supported)
+        log("nvn/vk: ASTC->BC3 requested but BC texture compression is unavailable; using RGBA8 ASTC fallback");
     if (const char* e = std::getenv("NX_ASTC_DECODE"); e && native) {
         g_astc_decode = std::strcmp(e, "linear") == 0 ? 1u : std::strcmp(e, "srgb") == 0 ? 2u : 3u;
         g_astc_native = false;
