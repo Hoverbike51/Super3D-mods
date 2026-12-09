@@ -783,7 +783,7 @@ static bool parse_pc_settings_file(const std::filesystem::path& ini_path, PcMenu
         else if (std::sscanf(line.c_str(), "speedrun_timer_color=%d", &value) == 1)
             state.speedrun_timer_color = std::clamp(value, 0, 5);
         else if (std::sscanf(line.c_str(), "controller_custom_mask=%u", &state.controller_custom_mask) == 1) {}
-        else if (std::sscanf(line.c_str(), "upscaler=%d", &value) == 1) state.upscaler = std::clamp(value, 0, 1);
+        else if (std::sscanf(line.c_str(), "upscaler=%d", &value) == 1) state.upscaler = std::clamp(value, 0, 2);
         else if (std::sscanf(line.c_str(), "fsr_sharpness=%d", &value) == 1)
             state.fsr_sharpness = std::clamp(value, 0, 200);
         else if (std::sscanf(line.c_str(), "antialiasing=%d", &value) == 1)
@@ -1012,7 +1012,7 @@ static void apply_loaded_pc_settings(const PcMenuState& state) {
     g_pause_in_background.store(state.pause_in_background, std::memory_order_relaxed);
     set_memory_limit_gb(state.memory_limit_gb);
     _putenv_s("NX_LOW_VRAM_PROFILE", state.low_vram_profile ? "1" : "0");
-    nx::nvn::set_fsr(state.upscaler == 1, float(state.fsr_sharpness) / 100.0f);
+    nx::nvn::set_upscaler(state.upscaler, float(state.fsr_sharpness) / 100.0f);
     nx::nvn::set_aa_mode(state.antialiasing);
     nx::nvn::set_anisotropy(state.anisotropy);
     nx::nvn::set_shadow_scale(state.shadow_scale);
@@ -1303,7 +1303,7 @@ static void apply_pc_menu(const PcMenuState& state, bool persist) {
     apply_metrics_settings(g_pc_settings);
     set_memory_limit_gb(g_pc_settings.memory_limit_gb);
     _putenv_s("NX_LOW_VRAM_PROFILE", g_pc_settings.low_vram_profile ? "1" : "0");
-    nx::nvn::set_fsr(g_pc_settings.upscaler == 1, float(g_pc_settings.fsr_sharpness) / 100.0f);
+    nx::nvn::set_upscaler(g_pc_settings.upscaler, float(g_pc_settings.fsr_sharpness) / 100.0f);
     nx::nvn::set_aa_mode(g_pc_settings.antialiasing);
     nx::nvn::set_anisotropy(g_pc_settings.anisotropy);
     nx::nvn::set_shadow_scale(g_pc_settings.shadow_scale);
@@ -1424,10 +1424,46 @@ static void ensure_raw_mouse(HWND h) {
     RegisterRawInputDevices(&rid, 1, sizeof rid);
 }
 
+constexpr UINT_PTR kCursorHideTimerId = 0x5748;
+constexpr uint64_t kCursorIdleHideMs = 3000;
+static std::atomic<uint64_t> g_last_mouse_active_ms{0};
+static std::atomic<bool> g_cursor_idle_hidden{false};
+
+static void mark_cursor_active(HWND h) {
+    g_last_mouse_active_ms.store(GetTickCount64(), std::memory_order_relaxed);
+    if (g_cursor_idle_hidden.exchange(false, std::memory_order_relaxed)) {
+        SetCursor(LoadCursorA(nullptr, IDC_ARROW));
+        PostMessageW(h, WM_SETCURSOR, WPARAM(h), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+    }
+}
+
 static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     if (msg == kOverlayApplyMessage) {
         std::unique_ptr<OverlayApply> a(reinterpret_cast<OverlayApply*>(l));
         apply_pc_menu(a->state, a->persist);
+        return 0;
+    }
+    if (msg == WM_MOUSEMOVE) {
+        static int s_idle_mx = INT_MIN, s_idle_my = INT_MIN;
+        const int mx = GET_X_LPARAM(l), my = GET_Y_LPARAM(l);
+        if (mx != s_idle_mx || my != s_idle_my) {
+            s_idle_mx = mx;
+            s_idle_my = my;
+            mark_cursor_active(h);
+        }
+    } else if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN || msg == WM_MOUSEWHEEL) {
+        mark_cursor_active(h);
+    } else if (msg == WM_TIMER && w == kCursorHideTimerId) {
+        if (g_window_focused.load(std::memory_order_relaxed) && !mouse_camera_active() &&
+            !g_cursor_idle_hidden.load(std::memory_order_relaxed) &&
+            GetTickCount64() - g_last_mouse_active_ms.load(std::memory_order_relaxed) >= kCursorIdleHideMs) {
+            POINT pt{};
+            RECT cr{};
+            if (GetCursorPos(&pt) && ScreenToClient(h, &pt) && GetClientRect(h, &cr) && PtInRect(&cr, pt)) {
+                g_cursor_idle_hidden.store(true, std::memory_order_relaxed);
+                SetCursor(nullptr);
+            }
+        }
         return 0;
     }
     // The launcher is shown as an overlay screen while the F1 settings menu is closed. Mouse input still belongs
@@ -1485,8 +1521,9 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             return DefWindowProcW(h, msg, w, l);
         }
         case WM_SETCURSOR:
-            if (LOWORD(l) == HTCLIENT && mouse_camera_active()) {
-                ensure_raw_mouse(h);
+            if (LOWORD(l) == HTCLIENT &&
+                (mouse_camera_active() || g_cursor_idle_hidden.load(std::memory_order_relaxed))) {
+                if (mouse_camera_active()) ensure_raw_mouse(h);
                 SetCursor(nullptr);
                 return TRUE;
             }
@@ -1595,10 +1632,14 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             break;
         case WM_ACTIVATEAPP:
             g_window_focused.store(w != FALSE, std::memory_order_relaxed);
+            g_last_mouse_active_ms.store(GetTickCount64(), std::memory_order_relaxed);
+            g_cursor_idle_hidden.store(false, std::memory_order_relaxed);
             set_game_volume();
             break;
         case WM_ACTIVATE:
             g_window_focused.store(LOWORD(w) != WA_INACTIVE, std::memory_order_relaxed);
+            g_last_mouse_active_ms.store(GetTickCount64(), std::memory_order_relaxed);
+            g_cursor_idle_hidden.store(false, std::memory_order_relaxed);
             set_game_volume();
             break;
         case WM_MOVE:
@@ -1743,6 +1784,8 @@ static void window_thread(std::atomic<bool>* ready) {
     metrics_init(g_window);
     apply_metrics_settings(g_pc_settings);
     if (!headless()) SetForegroundWindow(g_window);
+    g_last_mouse_active_ms.store(GetTickCount64(), std::memory_order_relaxed);
+    SetTimer(g_window, kCursorHideTimerId, 250, nullptr);
     *ready = true;
     MSG m;
     while (GetMessageW(&m, nullptr, 0, 0) > 0) {

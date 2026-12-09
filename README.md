@@ -1,6 +1,6 @@
 # Super3D
 
-[![Version](https://img.shields.io/badge/version-v0.6.0-e60012?style=flat-square)](https://github.com/vfjoo888/Super3D/releases)
+[![Version](https://img.shields.io/badge/version-v0.7.0-e60012?style=flat-square)](https://github.com/vfjoo888/Super3D/releases)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux-0078d4?style=flat-square)](#supported-platforms)
 [![Graphics](https://img.shields.io/badge/graphics-Vulkan%201.3-ac162c?style=flat-square)](#requirements)
 [![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
@@ -35,10 +35,10 @@ Super3D is built on the **ToTK recomp** framework and [**SuperWonders**](https:/
 - **Native Vulkan 1.3 Backend** — Full NVN-to-Vulkan translation with Maxwell-to-SPIR-V shader translation, GPU ASTC decoding, async pipeline compilation, and internal resolution scaling (up to **4K+** with crisp 1x bloom/blur passes).
 - **High-FPS Support (up to 240 FPS)** — Fixed 60 Hz simulation timestep with interpolated camera and skeletal animations (`30 / 60 / 72 / 80 / 90 / 120 / 144 / 240 FPS`).
 - **Ultrawide & 16:10 Support** — Native camera/projection scaling, widened render targets, cinema `2.39:1` / `2.40:1` HUD overscan, and automatic UI layout mods.
-- **HDR & Visual Enhancements** — Optional scRGB HDR output with scene grading, FSR/bilinear upscaling, FXAA, anisotropic filtering (`up to 16x`), and shadow resolution scaling (`1x / 2x / 4x`).
+- **HDR & Visual Enhancements** — Optional scRGB HDR output with scene grading, FSR 1 / Mitchell-Netravali / Bilinear upscaling (with linear-space Box/Area downscaling), 3D-only FXAA/SMAA anti-aliasing (keeping 2D UI crisp), anisotropic filtering (`up to 16x`), and shadow resolution scaling (`1x / 2x / 4x`).
 
 ### Controls, Camera & Online
-- **Mouse Camera & Keyboard Rebinding** — Smooth direct mouse camera control in both *3D World* and *Bowser's Fury*, customizable left/right click actions, and full keyboard movement (`WASD` / custom) + controller remapping with per-stick deadzones.
+- **Mouse Camera, Touch Pointer & Keyboard Rebinding** — Smooth direct mouse camera control in both *3D World* and *Bowser's Fury*, customizable left/right click actions, optional **Right Stick touch pointer** (`R` + Right Stick with `R3` click and adjustable sensitivity), auto-hiding cursor after inactivity, and full keyboard movement (`WASD` / custom) + controller remapping with per-stick deadzones.
 - **Controller-Friendly Software Keyboard (`swkbd`)** — Built-in Switch-style on-screen keyboard navigable with both gamepad and mouse/keyboard, localized in 13 languages.
 - **Nextendo Online & Local Wireless (`ldn:u`)** — Online multiplayer support with automatic OAuth/NEX token refresh and online-safe cheat/speedrun guards.
 
@@ -81,7 +81,7 @@ Super3D is built on the **ToTK recomp** framework and [**SuperWonders**](https:/
 
 ## How to Install
 
-1. Download the latest release archive from **GitHub Releases** (e.g., `Super3D-v0.6.0-Windows-x64.zip` on Windows, or the Linux release) and extract it to a folder — or install Super3D directly via **RecompLauncher**.
+1. Download the latest release archive from **GitHub Releases** (e.g., `Super3D-v0.7.0-Windows-x64.zip` on Windows, or the Linux release) and extract it to a folder — or install Super3D directly via **RecompLauncher**.
 2. Launch `Super3D-launcher.exe` (Windows) or the Linux AppImage.
 3. Open the **Game files** tab and select your legal dump of *Super Mario 3D World + Bowser's Fury* (`v1.0.0` or `v1.2.2`, `ExeFS` + `RomFS`) so the launcher can extract and prepare the game data and shaders.
 4. Click **Play**.

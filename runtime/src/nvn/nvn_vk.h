@@ -61,6 +61,7 @@ void* vk_gipa();              // the loader's vkGetInstanceProcAddr
 VkQueue vk_queue();
 // nvn_fsr.cpp: FSR 1 upscaling of the presented image (NX_FSR, the overlay menu's Upscaling setting).
 void set_fsr(bool on, float sharpness_stops);
+void set_upscaler(int mode, float sharpness_stops);  // 0 Bilinear, 1 FSR 1, 2 Mitchell-Netravali
 bool fsr_active();
 // Upscales `src` into swapchain image `dst` (left in TRANSFER_DST_OPTIMAL) when FSR is on and `src` is smaller than
 // `extent`; false otherwise (the caller blits).
