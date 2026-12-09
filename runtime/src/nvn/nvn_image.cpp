@@ -79,7 +79,7 @@ float render_scale_for(const Texture& texture) {
         scene_scale = float(target_width) / float(base_width);
         return scene_scale;
     }
-    if (shadow_depth) return scene_scale * shadow_mult;
+    if (shadow_depth) return (float(target_width) / 1920.0f) * shadow_mult;
     // Keep small post-process blur/bloom/glare targets (e.g. 480x270..60x33 and the 960x540 5-mip bloom chain)
     // at 1x scale: their blur shaders read 1x UV tap offsets from game UBOs, so scaling them skips texels at 4K
     // and produces a dot-grid halo around bright lights (Issue #74).

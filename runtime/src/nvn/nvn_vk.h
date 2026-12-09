@@ -31,6 +31,7 @@ struct GpuImage {
     bool texels = false;
     VkComponentMapping swizzle{};  // for sampling (attachment views stay identity)
     bool storage = false;          // created with VK_IMAGE_USAGE_STORAGE_BIT (compute shaders write it)
+    bool stay_general = false;     // keep in GENERAL (storage / feedback-loop image)
     bool mutable_format = true;
     uint64_t rendered_at = 0;      // the pass-end serial of the last pass that rendered into it (nvn_draw.cpp, G4)
     uint64_t rendered_frame = 0;   // g_frame + 1 at that pass's end (0: never rendered): may a draw into it skip a frame
@@ -209,6 +210,10 @@ void log_device_caps(VkPhysicalDevice physical, const std::vector<VkExtensionPro
 uint32_t upload_memory_type(uint32_t bits);
 bool native_r11g11b10();
 bool ubwc_flags();  // MUTABLE_FORMAT only with a format list (nvn_caps.cpp; Android)  // NVN 0x3f as B10G11R11_UFLOAT (nvn_caps.cpp; Android)  // the upload ring's memory type (nvn_caps.cpp)
+bool optimal_layouts_on();
+inline bool image_optimal_layout(const GpuImage& img) {
+    return optimal_layouts_on() && !img.stay_general && img.levels == 1 && img.layers == 1;
+}
 void frame_init(VkCommandPool pool, uint32_t family, VkBuffer ring, uint8_t* ring_ptr, uint64_t ring_size);
 VkCommandBuffer frame_begin(bool replay);  // NX_ASYNC_GPU, replay: submits with write-backs retired first
 VkSemaphore frame_acquire_semaphore();

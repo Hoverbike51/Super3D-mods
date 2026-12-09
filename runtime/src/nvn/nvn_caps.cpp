@@ -95,6 +95,28 @@ bool ubwc_flags() {
     return on;
 }
 
+bool optimal_layouts_on() {
+    static std::atomic<int> state{-1};
+    int s = state.load(std::memory_order_acquire);
+    if (s >= 0) return s == 1;
+    if (!vk_physical()) return false;
+    const char* e = std::getenv("NX_OPTIMAL_LAYOUTS");
+    bool wanted = false;
+    if (e && *e) {
+        wanted = e[0] != '0';
+    } else {
+#if defined(__APPLE__)
+        wanted = false;
+#else
+        wanted = !render_pass_objects();
+#endif
+    }
+    const bool on = wanted && !render_pass_objects();
+    log("nvn/vk: optimal render target layouts %s (NX_OPTIMAL_LAYOUTS=0/1)", on ? "enabled" : "off");
+    state.store(on ? 1 : 0, std::memory_order_release);
+    return on;
+}
+
 // The upload ring takes ~11-32 MB of CPU writes per frame (copies and zero padding) and compute write-backs read from
 // it after each submit. Host-visible coherent memory without HOST_CACHED is write-combined (uncached), making CPU
 // read-backs 50-100x slower; prefer a host-cached coherent type by default (NX_RING_CACHED=0 disables it).

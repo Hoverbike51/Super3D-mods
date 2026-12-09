@@ -577,10 +577,35 @@ const ProgramLayout& program_layout(const std::vector<const ShaderInfo*>& stages
 bool gpl_dynamic_state() {
     static const bool on = [] {
         const char* e = std::getenv("NX_GPL_DYNAMIC");
-        const bool v = vk_gpl() && !(e && e[0] == '0');
-        if (vk_gpl())
-            log("nvn/vk: GPL: cull, front face, depth bias enable, depth and stencil tests %s",
-                v ? "dynamic" : "static (NX_GPL_DYNAMIC=0)");
+        if (e && e[0] == '0') {
+            log("nvn/vk: dynamic raster/depth/stencil state off (NX_GPL_DYNAMIC=0)");
+            return false;
+        }
+        const bool forced = e && e[0] == '1';
+        const bool has_fns = p_vkCmdSetCullMode && p_vkCmdSetFrontFace && p_vkCmdSetDepthBiasEnable &&
+                             p_vkCmdSetDepthTestEnable && p_vkCmdSetDepthWriteEnable && p_vkCmdSetDepthCompareOp &&
+                             p_vkCmdSetStencilTestEnable && p_vkCmdSetStencilOp;
+        VkPhysicalDeviceProperties props{};
+        if (vk_physical()) p_vkGetPhysicalDeviceProperties(vk_physical(), &props);
+        const bool vk13 = props.apiVersion >= VK_API_VERSION_1_3;
+        bool radv = false;
+        if (vk_physical() && vk13 && p_vkGetPhysicalDeviceProperties2) {
+            VkPhysicalDeviceDriverProperties pdrv{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+            VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &pdrv};
+            p_vkGetPhysicalDeviceProperties2(vk_physical(), &p2);
+            radv = pdrv.driverID == VK_DRIVER_ID_MESA_RADV;
+        }
+#if defined(__APPLE__)
+        (void)forced;
+        const bool v = vk_gpl() && has_fns;
+#else
+        // Mesa RADV crashes with SIGSEGV in libvulkan_radeon.so on some GPUs when Vulkan 1.3 dynamic
+        // raster/depth/stencil state is used without GPL.
+        const bool v = (vk_gpl() || (vk13 && (!radv || forced))) && has_fns;
+#endif
+        log("nvn/vk: dynamic raster/depth/stencil state %s (gpl=%u, vk13=%u, radv=%u%s)", v ? "on" : "off",
+            vk_gpl() ? 1u : 0u, vk13 ? 1u : 0u, radv ? 1u : 0u,
+            (!v && radv && !vk_gpl() && vk13 && has_fns) ? ", off by default on RADV: NX_GPL_DYNAMIC=1 to force" : "");
         return v;
     }();
     return on;
@@ -1313,18 +1338,21 @@ void pipeline_begin_submit() { g_submit_serial++; }
 
 uint64_t g_not_ready[6];  // why sampled_ready said no: no image, dirty, texel writes, rendered, not uploaded, layout
 
-bool sampled_ready(uint64_t texture) {
-    Texture* t = get<Texture>(texture);
+bool sampled_ready(uint64_t texture, Texture* cached) {
+    Texture* t = cached ? cached : get<Texture>(texture);
     if (!t || !t->image) return g_not_ready[0]++, false;  // no image yet (missing textures are the caller's)
     check_linear_content(*t);
     if (t->dirty && !t->image->rendered) return g_not_ready[1]++, false;
     if (t->has_writes.load(std::memory_order_acquire)) return g_not_ready[2]++, false;  // no lock (nvn.h)
     const GpuImage& img = *t->image;
-    const VkImageLayout want = img.rendered
-                                   ? (!render_pass_objects() && img.aspect == VK_IMAGE_ASPECT_DEPTH_BIT
-                                          ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
-                                          : VK_IMAGE_LAYOUT_GENERAL)
-                                   : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    const VkImageLayout want =
+        (img.rendered && !image_optimal_layout(img))
+            ? (!render_pass_objects() && img.aspect == VK_IMAGE_ASPECT_DEPTH_BIT
+                   ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                   : VK_IMAGE_LAYOUT_GENERAL)
+            : (!render_pass_objects() && img.aspect == VK_IMAGE_ASPECT_DEPTH_BIT
+                   ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                   : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     bool ok = img.rendered ? img.layout == want : img.uploaded && img.layout == want;
     if (!ok) g_not_ready[img.rendered ? 3 : !img.uploaded ? 4 : 5]++;
     return ok;
@@ -1362,9 +1390,9 @@ VkImageView attachment_view(GpuImage& img, uint32_t level, uint32_t layer, VkFor
     return v;
 }
 
-GpuImage* ensure_contents(VkCommandBuffer cb, uint64_t texture) {
-    Texture* t = get<Texture>(texture);
-    GpuImage* img = t ? image_of(texture) : nullptr;
+GpuImage* ensure_contents(VkCommandBuffer cb, uint64_t texture, Texture* cached) {
+    Texture* t = cached ? cached : get<Texture>(texture);
+    GpuImage* img = (t && t->image) ? t->image.get() : (t ? image_of(texture) : nullptr);
     if (!img) return nullptr;
     bool dirty = t->dirty.exchange(false);
     static const bool reupload = std::getenv("NX_TEXELS_REUPLOAD") != nullptr;  // bisecting: the old way
@@ -1395,11 +1423,11 @@ GpuImage* ensure_contents(VkCommandBuffer cb, uint64_t texture) {
 }
 
 VkImageView sampled_view(VkCommandBuffer cb, uint64_t texture, const ImageShape& shape, const ViewInfo* view,
-                         VkImageLayout* layout) {
+                         VkImageLayout* layout, Texture* cached) {
     *layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    GpuImage* original = image_of(texture);
+    GpuImage* original = (cached && cached->image) ? cached->image.get() : image_of(texture);
     GpuImage* alias = latest_overlapping_shadow_image(texture, original);
-    GpuImage* img = alias != original ? alias : ensure_contents(cb, texture);
+    GpuImage* img = alias != original ? alias : ensure_contents(cb, texture, cached);
     static uint64_t no_image = 0, incompatible = 0;
     if (!img) {
         if (++no_image % 100000 == 1) log("nvn/vk: dummy sampled: %llu with no image, %llu with an incompatible view",
@@ -1410,11 +1438,13 @@ VkImageView sampled_view(VkCommandBuffer cb, uint64_t texture, const ImageShape&
     // its D32 twin (nvn_compare_twin.cpp).
     if (shape.depth && compare_twin_wanted(*img))
         if (VkImageView twin = compare_twin_view(cb, *img, view_type(shape))) return twin;
-    *layout = img->rendered
+    *layout = (img->rendered && !image_optimal_layout(*img))
                   ? (!render_pass_objects() && img->aspect == VK_IMAGE_ASPECT_DEPTH_BIT
                          ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
                          : VK_IMAGE_LAYOUT_GENERAL)
-                  : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                  : (!render_pass_objects() && img->aspect == VK_IMAGE_ASPECT_DEPTH_BIT
+                         ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                         : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     transition(cb, *img, *layout);
     // The swizzle belongs to the texture (its builder, or its pool view), not to the image: an image may be shared
     // with or inherited from another texture over the same memory (#36, #42), whose swizzle differs. With the
@@ -1469,6 +1499,7 @@ VkPipeline compute_pipeline(const ShaderInfo* cs, const ProgramLayout& layout) {
 VkImageView storage_view(VkCommandBuffer cb, uint64_t texture, const ImageShape& shape, const ViewInfo* view) {
     GpuImage* img = texture ? ensure_contents(cb, texture) : nullptr;
     if (img && img->storage) {
+        img->stay_general = true;
         transition(cb, *img, VK_IMAGE_LAYOUT_GENERAL);
         img->rendered = true;  // the shader may write it
         ViewInfo v = view ? *view : ViewInfo{};

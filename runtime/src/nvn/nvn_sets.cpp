@@ -318,7 +318,7 @@ struct SetWrite {  // one write of a set, as the set cache compares it
 struct Descriptors {
     VkDescriptorSet sets[4] = {};
     std::vector<VkWriteDescriptorSet> writes;
-    std::vector<uint8_t> set_index;  // the set of each write (its dstSet is filled when the set is known)
+    std::vector<uint32_t> set_writes[4];  // indices into writes for each set (dstSet filled when known)
     std::vector<VkDescriptorBufferInfo> buffers;
     std::vector<VkDescriptorImageInfo> images;
     std::vector<SetWrite> key;  // scratch for the set cache
@@ -363,14 +363,16 @@ uint64_t handle_bits(H h) {
 // d.sets from the cache or newly made, the writes of the cached ones dropped and the rest pointed at their new sets.
 void resolve_sets(const ProgramLayout& layout) {
     Descriptors& d = g_sets;
+    bool any_hit = false, any_miss = false;
     for (uint32_t k = 0; k < 4; k++) {
         d.sets[k] = VK_NULL_HANDLE;
         if (!(d.used_sets >> k & 1)) continue;
+        const auto& indices = d.set_writes[k];
+        if (indices.empty()) continue;
         d.key.clear();
         uint64_t h = handle_bits(layout.sets[k]) * 0x9E3779B97F4A7C15ull;
-        for (size_t i = 0; i < d.writes.size(); i++) {
-            if (d.set_index[i] != k) continue;
-            const VkWriteDescriptorSet& w = d.writes[i];
+        for (uint32_t idx : indices) {
+            const VkWriteDescriptorSet& w = d.writes[idx];
             SetWrite e;
             e.binding = w.dstBinding, e.type = uint32_t(w.descriptorType);
             if (w.pBufferInfo)
@@ -383,7 +385,6 @@ void resolve_sets(const ProgramLayout& layout) {
             d.key.push_back(e);
         }
         d.sets[k] = VK_NULL_HANDLE;
-        if (d.key.empty()) continue;
         CachedSet* slot = nullptr;
         for (uint32_t probe = uint32_t(h >> 32);; probe++) {
             CachedSet& c = g_set_cache[probe & (kSetSlots - 1)];
@@ -397,19 +398,26 @@ void resolve_sets(const ProgramLayout& layout) {
                 break;
             }
         }
-        if (d.sets[k]) continue;
+        if (d.sets[k]) {
+            any_hit = true;
+            continue;
+        }
+        any_miss = true;
         d.sets[k] = descriptor_set(layout.sets[k]), g_set_misses++;
-        for (size_t i = 0; i < d.writes.size(); i++)
-            if (d.set_index[i] == k) d.writes[i].dstSet = d.sets[k];
+        for (uint32_t idx : indices) d.writes[idx].dstSet = d.sets[k];
         if (!d.sets[k] || g_set_used >= kSetSlots / 2) continue;
         *slot = {g_set_generation, h, layout.sets[k], uint32_t(g_set_arena.size()), uint32_t(d.key.size()), d.sets[k]};
         g_set_arena.insert(g_set_arena.end(), d.key.begin(), d.key.end());
         g_set_used++;
     }
-    size_t kept = 0;  // the writes of new sets only
-    for (size_t i = 0; i < d.writes.size(); i++)
-        if (d.writes[i].dstSet) d.writes[kept++] = d.writes[i];
-    d.writes.resize(kept);
+    if (!any_miss) {
+        d.writes.clear();
+    } else if (any_hit) {
+        size_t kept = 0;  // the writes of new sets only
+        for (size_t i = 0; i < d.writes.size(); i++)
+            if (d.writes[i].dstSet) d.writes[kept++] = d.writes[i];
+        d.writes.resize(kept);
+    }
 }
 
 }  // namespace
@@ -433,14 +441,16 @@ void build_sets(VkCommandBuffer cb, const std::vector<const ShaderInfo*>& shader
     Descriptors& d = g_sets;
     if (draw_slow(kSlowScratch))
         d = Descriptors{};
-    else
-        d.writes.clear(), d.set_index.clear(), d.buffers.clear(), d.images.clear();
+    else {
+        d.writes.clear(), d.buffers.clear(), d.images.clear();
+        for (auto& sw : d.set_writes) sw.clear();
+    }
     d.used_sets = 0;
     d.dynamic = 0;
     const bool every_set = draw_slow(kSlowEmptySets), shared = !draw_slow(kSlowUploads), cached = set_cache_on();
     for (int k = 0; k < 4; k++) d.sets[k] = every_set ? descriptor_set(layout.sets[k]) : VK_NULL_HANDLE;
     auto set_of = [&](uint32_t k) {  // with the set cache, made (or found) in bind_sets
-        d.set_index.push_back(uint8_t(k));
+        d.set_writes[k].push_back(uint32_t(d.writes.size()));
         d.used_sets |= uint8_t(1u << k);
         if (cached) return VkDescriptorSet(VK_NULL_HANDLE);
         if (!d.sets[k]) d.sets[k] = descriptor_set(layout.sets[k]);
@@ -632,7 +642,7 @@ void build_sets(VkCommandBuffer cb, const std::vector<const ShaderInfo*>& shader
         const ResolvedTexture& r = k < t.resolved.size() ? t.resolved[k] : kEmptyResolved;
         VkDescriptorImageInfo ii{};
         ii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        ii.imageView = r.texture ? sampled_view(cb, r.texture, b->image, &r.view, &ii.imageLayout)
+        ii.imageView = r.texture ? sampled_view(cb, r.texture, b->image, &r.view, &ii.imageLayout, r.object)
                                  : dummy_view(cb, b->image);
         ii.sampler = r.vk_sampler ? r.vk_sampler : sampler_for(r.sampler, b->image.depth);
         images.push_back(ii);
@@ -778,9 +788,9 @@ uint32_t gather_textures(const std::vector<const ShaderInfo*>& shaders) {
                 texture = 0;
         }
         r.texture = texture;
-        if (texture ? !sampled_ready(texture) : !dummy_ready(b->image)) out |= kNeedBreak;
+        if (texture ? !sampled_ready(texture, r.object) : !dummy_ready(b->image)) out |= kNeedBreak;
         if (!texture) continue;
-        GpuImage* img = image_of(texture);
+        GpuImage* img = (r.object && r.object->image) ? r.object->image.get() : image_of(texture);
         r.image = img;
         // An integer view behind a float declaration: the module declares it as an integer image, and the sampler
         // filters nearest (integer formats have no linear filtering; Maxwell ignores the filter for them).

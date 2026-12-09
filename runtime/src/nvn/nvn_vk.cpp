@@ -313,7 +313,8 @@ bool init() {
         }
     }
     // NX_ASTC_DECODE=1|linear|srgb: the CPU decoder even where the GPU has ASTC (to compare the two on one GPU).
-    set_astc_native(g_features.textureCompressionASTC_LDR, g_features.textureCompressionBC);
+    set_astc_native(g_features.textureCompressionASTC_LDR, g_features.textureCompressionBC,
+                    props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
     log("nvn/vk: ASTC %s", astc_native() ? "native" : "decoded to RGBA8 at upload (no textureCompressionASTC_LDR)");
     log("nvn/vk: depthClamp %u, depthBiasClamp %u, depthBounds %u, depth clip control %u (extension %u)",
         g_features.depthClamp, g_features.depthBiasClamp, g_features.depthBounds, g_depth_clip_control,
