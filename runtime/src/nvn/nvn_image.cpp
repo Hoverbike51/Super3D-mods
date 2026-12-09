@@ -85,7 +85,10 @@ float render_scale_for(const Texture& texture) {
     // and produces a dot-grid halo around bright lights (Issue #74).
     const bool small_blur_rt =
         (texture.format == 0x3f) && (base_width <= 480 || (base_width <= 960 && texture.levels >= 4));
-    if (eligible && wide && !small_blur_rt) return scene_scale;
+    if (eligible && wide && !small_blur_rt) {
+        if (base_width >= 1280) return float(target_width) / float(base_width);
+        return scene_scale;
+    }
     return 1.0f;
 }
 
