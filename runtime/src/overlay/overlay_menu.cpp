@@ -1240,8 +1240,8 @@ void video(MenuContext& c, const Labels& l) {
     if (rows::choice(l.internal_resolution, &internal_ui, internal_opts, 10, 0,
                      translated_desc(desc::internal, lang)))
         s.internal_resolution = kInternalOrder[internal_ui], settings_changed(true), ui::notify(l.restart_note);
-    const char* upscalers[] = {"Bilinear", "FSR 1"};
-    if (rows::choice(kCommon[lang][3], &s.upscaler, upscalers, 2, kDefaults.upscaler, translated_desc(desc::upscaler, lang))) settings_changed(true);
+    const char* upscalers[] = {"Bilinear", "FSR 1", "Mitchell-Netravali"};
+    if (rows::choice(kCommon[lang][3], &s.upscaler, upscalers, 3, kDefaults.upscaler, translated_desc(desc::upscaler, lang))) settings_changed(true);
     rows::indent(1);
     if (s.upscaler != 1) rows::disable_next();
     int sharp = 200 - s.fsr_sharpness;  // shown as sharpness: 0 soft .. 200 sharp

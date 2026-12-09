@@ -26,7 +26,11 @@ using namespace nx::vk;
 
 namespace {
 
-std::atomic<bool> g_on{true};
+static const uint32_t k_resample_comp[] = {
+#include "post/resample.comp.inc"
+};
+
+std::atomic<int> g_mode{1};  // 0 Bilinear, 1 FSR 1, 2 Mitchell-Netravali
 std::atomic<float> g_sharpness{0.25f};  // RCAS stops: 0 is the sharpest
 
 struct Pass {
@@ -34,7 +38,7 @@ struct Pass {
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
 };
-Pass g_easu, g_rcas;
+Pass g_easu, g_rcas, g_resample;
 VkSampler g_sampler = VK_NULL_HANDLE;
 VkDescriptorPool g_pool = VK_NULL_HANDLE;
 GpuImage g_mid, g_out;  // EASU's output, RCAS's output (the window's size, RGBA8)
@@ -106,7 +110,8 @@ bool init() {
     if (p_vkCreateSampler(d, &si, nullptr, &g_sampler) != VK_SUCCESS ||
         p_vkCreateDescriptorPool(d, &pi, nullptr, &g_pool) != VK_SUCCESS ||
         !make_pass(g_easu, k_fsr_easu_comp, sizeof k_fsr_easu_comp, 64) ||
-        !make_pass(g_rcas, k_fsr_rcas_comp, sizeof k_fsr_rcas_comp, 16)) {
+        !make_pass(g_rcas, k_fsr_rcas_comp, sizeof k_fsr_rcas_comp, 16) ||
+        !make_pass(g_resample, k_resample_comp, sizeof k_resample_comp, 24)) {
         log("nvn/vk: FSR 1 unavailable (pipeline creation failed)");
         g_failed = true;
         return false;
@@ -224,18 +229,28 @@ VkImageView source_view(GpuImage& src) {
 
 }  // namespace
 
-void set_fsr(bool on, float sharpness) {
-    g_on = on;
+void set_upscaler(int mode, float sharpness) {
+    g_mode = std::clamp(mode, 0, 2);
     g_sharpness = std::clamp(sharpness, 0.0f, 2.0f);
 }
 
-bool fsr_active() { return forced() >= 0 ? forced() == 1 : g_on.load(); }
+void set_fsr(bool on, float sharpness) {
+    set_upscaler(on ? 1 : 0, sharpness);
+}
+
+static int effective_mode() {
+    int f = forced();
+    return f >= 0 ? f : g_mode.load(std::memory_order_relaxed);
+}
+
+bool fsr_active() { return effective_mode() == 1; }
 
 bool fsr_record(VkCommandBuffer cb, GpuImage& src, GpuImage& dst, VkExtent2D extent, const int32_t* crop) {
-    if (!fsr_active() || !extent.width || !extent.height) return false;
-    // Upscaling only, of the whole image (a crop that is not all of it keeps the blit).
-    if (src.width > extent.width || src.height > extent.height || (src.width == extent.width && src.height == extent.height))
-        return false;
+    const int mode = effective_mode();
+    if (!extent.width || !extent.height) return false;
+    if (src.width == extent.width && src.height == extent.height) return false;
+    const bool downscale = src.width > extent.width || src.height > extent.height;
+    if (mode == 0) return false;  // Bilinear uses the plain blit
     const uint32_t lw = src.logical_width ? src.logical_width : src.width;
     const uint32_t lh = src.logical_height ? src.logical_height : src.height;
     if (crop && crop[2] > 0 && crop[3] > 0 && (crop[0] || crop[1] || uint32_t(crop[2]) != lw || uint32_t(crop[3]) != lh))
@@ -243,38 +258,58 @@ bool fsr_record(VkCommandBuffer cb, GpuImage& src, GpuImage& dst, VkExtent2D ext
     if (!init() || !ensure_size(extent)) return false;
     VkImageView view = source_view(src);
     if (!view) return false;
-    VkDescriptorSet easu_set = g_easu_sets[g_easu_next++ % kRing];
-    write_set(easu_set, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, g_mid.view);
+    VkDescriptorSet set = g_easu_sets[g_easu_next++ % kRing];
 
-    transition(cb, src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    transition(cb, g_mid, VK_IMAGE_LAYOUT_GENERAL);
-    transition(cb, g_out, VK_IMAGE_LAYOUT_GENERAL);
-    const uint32_t gx = (extent.width + 15) / 16, gy = (extent.height + 15) / 16;
+    const bool use_fsr = !downscale && mode == 1;
+    if (!use_fsr) {
+        const bool int_down = downscale && (src.width % extent.width == 0) &&
+                              (src.height % extent.height == 0) &&
+                              (src.width / extent.width == src.height / extent.height);
+        struct {
+            int32_t src_w, src_h, dst_w, dst_h, mode, pad;
+        } pc{int32_t(src.width), int32_t(src.height), int32_t(extent.width), int32_t(extent.height),
+             int_down ? 0 : 1, 0};
+        write_set(set, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, g_out.view);
+        transition(cb, src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        transition(cb, g_out, VK_IMAGE_LAYOUT_GENERAL);
+        const uint32_t gx = (extent.width + 15) / 16, gy = (extent.height + 15) / 16;
+        p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_resample.pipeline);
+        p_vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_resample.layout, 0, 1, &set, 0, nullptr);
+        p_vkCmdPushConstants(cb, g_resample.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+        p_vkCmdDispatch(cb, gx, gy, 1);
+    } else {
+        write_set(set, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, g_mid.view);
 
-    AU1 easu[16] = {};
-    FsrEasuCon(easu, easu + 4, easu + 8, easu + 12, AF1(src.width), AF1(src.height), AF1(src.width), AF1(src.height),
-               AF1(extent.width), AF1(extent.height));
-    p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_easu.pipeline);
-    p_vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_easu.layout, 0, 1, &easu_set, 0, nullptr);
-    p_vkCmdPushConstants(cb, g_easu.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof easu, easu);
-    p_vkCmdDispatch(cb, gx, gy, 1);
+        transition(cb, src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        transition(cb, g_mid, VK_IMAGE_LAYOUT_GENERAL);
+        transition(cb, g_out, VK_IMAGE_LAYOUT_GENERAL);
+        const uint32_t gx = (extent.width + 15) / 16, gy = (extent.height + 15) / 16;
 
-    VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};  // EASU's writes before RCAS reads them
-    b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-    b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    b.oldLayout = b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    b.image = g_mid.image;
-    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr,
-                           0, nullptr, 1, &b);
+        AU1 easu[16] = {};
+        FsrEasuCon(easu, easu + 4, easu + 8, easu + 12, AF1(src.width), AF1(src.height), AF1(src.width), AF1(src.height),
+                   AF1(extent.width), AF1(extent.height));
+        p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_easu.pipeline);
+        p_vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_easu.layout, 0, 1, &set, 0, nullptr);
+        p_vkCmdPushConstants(cb, g_easu.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof easu, easu);
+        p_vkCmdDispatch(cb, gx, gy, 1);
 
-    AU1 rcas[4] = {};
-    FsrRcasCon(rcas, g_sharpness.load());
-    p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_rcas.pipeline);
-    p_vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_rcas.layout, 0, 1, &g_rcas_set, 0, nullptr);
-    p_vkCmdPushConstants(cb, g_rcas.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof rcas, rcas);
-    p_vkCmdDispatch(cb, gx, gy, 1);
+        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};  // EASU's writes before RCAS reads them
+        b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        b.oldLayout = b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = g_mid.image;
+        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr,
+                               0, nullptr, 1, &b);
+
+        AU1 rcas[4] = {};
+        FsrRcasCon(rcas, g_sharpness.load());
+        p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_rcas.pipeline);
+        p_vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_rcas.layout, 0, 1, &g_rcas_set, 0, nullptr);
+        p_vkCmdPushConstants(cb, g_rcas.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof rcas, rcas);
+        p_vkCmdDispatch(cb, gx, gy, 1);
+    }
 
     transition(cb, g_out, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     transition(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -283,11 +318,14 @@ bool fsr_record(VkCommandBuffer cb, GpuImage& src, GpuImage& dst, VkExtent2D ext
     blit.srcOffsets[1] = blit.dstOffsets[1] = {int32_t(extent.width), int32_t(extent.height), 1};
     p_vkCmdBlitImage(cb, g_out.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                      1, &blit, VK_FILTER_NEAREST);
-    static bool logged = false;
-    if (!logged) {
-        logged = true;
-        log("nvn/vk: FSR 1 upscaling %ux%u (Vulkan format %d) to %ux%u (sharpness %.2f stops)", src.width, src.height,
-            int(src.format), extent.width, extent.height, double(g_sharpness.load()));
+    static int logged_kind = -1;
+    const int kind = use_fsr ? 1 : (downscale && (src.width % extent.width == 0) &&
+                                    (src.height % extent.height == 0) ? 2 : 3);
+    if (logged_kind != kind) {
+        logged_kind = kind;
+        const char* name = kind == 1 ? "FSR 1" : (kind == 2 ? "Box/Area (linear)" : "Mitchell-Netravali (linear)");
+        log("nvn/vk: %s scaling %ux%u -> %ux%u (fmt %d)", name, src.width, src.height,
+            extent.width, extent.height, int(src.format));
     }
     return true;
 }

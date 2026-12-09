@@ -73,7 +73,7 @@ else()
     set(NX_GLSL_TOOL "${NX_GLSLANG}")
     set(NX_GLSL_ARGS -V --target-env vulkan1.0 -x -o)
 endif()
-foreach(shader astc_decode.comp bc3_encode.comp hdr_present.vert hdr_present.frag)
+foreach(shader astc_decode.comp bc3_encode.comp hdr_present.vert hdr_present.frag post/resample.comp)
     set(out "${NX_SHADER_OUT}/${shader}.inc")
     add_custom_command(OUTPUT "${out}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${NX_SHADER_OUT}"
