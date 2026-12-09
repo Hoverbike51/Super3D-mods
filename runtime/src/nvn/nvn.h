@@ -136,6 +136,7 @@ T* get(uint64_t guest) {
 // while a replay may still hold a pointer from get<T>() (nvn_trace.cpp). Under objects_lock.
 void defer_object(std::unique_ptr<Object> o);
 void drain_objects();
+uint64_t evict_unused_textures(uint64_t target_bytes, uint64_t min_idle_ns);
 enum { kWaitSync, kWaitFinish, kWaitInvalidate, kWaitFinalize, kWaitSites };  // nvn_queue.cpp's wait sites
 void wait_submits_so_far(int site);  // nvn_queue.cpp: until the submits made so far were replayed (DEBUG.md #59)
 void wait_submits_before_last(int site);  // nvn_queue.cpp: allow 1 frame in flight on replay thread (double-buffered UBOs)

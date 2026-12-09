@@ -961,6 +961,22 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
         prepare_recorded_pipelines();
     }
     if (!async_gpu() || pipelined()) free_retired_images(async_gpu() ? frame_completed() : UINT64_MAX);
+    {
+        static uint64_t vram_check_frames = 0;
+        if (++vram_check_frames % 60 == 0) {
+            const uint64_t vram_budget = gpu_vram_bytes();
+            if (vram_budget >= (2ull << 30)) {
+                const GpuImageMemoryStats stats = gpu_image_memory_stats();
+                const uint64_t device_live =
+                    stats.live_bytes > stats.shared_bytes ? stats.live_bytes - stats.shared_bytes : 0;
+                if (device_live > (vram_budget * 4) / 5) {
+                    trim_reusable_image_cache();
+                    const uint64_t target_free = device_live - (vram_budget * 7) / 10;
+                    evict_unused_textures(target_free, 5'000'000'000ull);
+                }
+            }
+        }
+    }
     if (plat::headless()) {
         timer.paced_ns += present_headless(texture);
         return;

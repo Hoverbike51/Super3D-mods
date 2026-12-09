@@ -347,6 +347,12 @@ static void destroy_gpu_image(GpuImage& img) {
     img.shared_memory = false;
 }
 
+void retire_gpu_image(std::shared_ptr<GpuImage> image) {
+    if (!image) return;
+    std::lock_guard lk(g_grave_lock);
+    g_grave.push_back({g_submitted + 1, std::move(image)});
+}
+
 uint64_t trim_reusable_image_cache() {
     uint64_t released = 0;
     size_t count = 0;
