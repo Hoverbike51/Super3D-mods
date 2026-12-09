@@ -621,6 +621,34 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
         return false;
     }
     check_vertex_ranges(vs, fs, indexed, c, in);  // NX_CHECK_VERTS (nvn_written.cpp)
+    if (aa_mode() > 0 && t.color_count == 1 && t.colors[0]) {
+        GpuImage* target = image_of(t.colors[0]);
+        const uint64_t cur_frame = g_frame.load(std::memory_order_relaxed);
+        static GpuImage* s_scene_target = nullptr;
+        static uint64_t s_scene_frame = UINT64_MAX;
+        if (target && target->logical_width >= 1280 && target->logical_height >= 720 &&
+            (target->format == VK_FORMAT_R8G8B8A8_UNORM || target->format == VK_FORMAT_B8G8R8A8_UNORM)) {
+            if (tt.depth != 0 || !g_state.color.blend_enable[0]) {
+                s_scene_target = target;
+                s_scene_frame = cur_frame;
+            } else if (target == s_scene_target && s_scene_frame == cur_frame && !fxaa_applied_for(cur_frame) &&
+                       g_state.color.blend_enable[0]) {
+                if (g_rendering) draw_end_rendering(cb, 1);
+                if (GpuImage* aa = fxaa_record(cb, *target)) {
+                    transition(cb, *aa, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                    transition(cb, *target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                    VkImageBlit blit{};
+                    blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                    blit.srcOffsets[1] = {int32_t(aa->width), int32_t(aa->height), 1};
+                    blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                    blit.dstOffsets[1] = {int32_t(target->width), int32_t(target->height), 1};
+                    p_vkCmdBlitImage(cb, aa->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target->image,
+                                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
+                    mark_fxaa_applied(cur_frame);
+                }
+            }
+        }
+    }
     if (!g_rendering) {
         if (gpu_profile_on()) {
             GpuImage* img = t.color_count && t.colors[0] ? image_of(t.colors[0]) : nullptr;

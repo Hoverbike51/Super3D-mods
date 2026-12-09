@@ -18,6 +18,7 @@ using namespace nx::vk;
 namespace {
 
 std::atomic<int> g_mode{0};  // 0 Off, 1 FXAA, 2 SMAA
+std::atomic<uint64_t> g_applied_frame{UINT64_MAX};
 VkDescriptorSetLayout g_set_layout = VK_NULL_HANDLE;        // 2 bindings: sampler + storage
 VkDescriptorSetLayout g_blend_set_layout = VK_NULL_HANDLE;  // 3 bindings: sampler + sampler + storage
 VkPipelineLayout g_layout = VK_NULL_HANDLE;
@@ -239,6 +240,14 @@ void set_aa_mode(int mode) {
     if (mode < 0 || mode > 2) mode = 0;
     g_mode.store(mode, std::memory_order_relaxed);
 }
+
+int aa_mode() {
+    const int forced = forced_mode();
+    return forced >= 0 ? forced : g_mode.load(std::memory_order_relaxed);
+}
+
+void mark_fxaa_applied(uint64_t frame) { g_applied_frame.store(frame, std::memory_order_relaxed); }
+bool fxaa_applied_for(uint64_t frame) { return g_applied_frame.load(std::memory_order_relaxed) == frame; }
 
 GpuImage* fxaa_record(VkCommandBuffer cb, GpuImage& src) {
     const int mode = forced_mode() >= 0 ? forced_mode() : g_mode.load(std::memory_order_relaxed);
