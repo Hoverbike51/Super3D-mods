@@ -637,13 +637,22 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 if (GpuImage* aa = fxaa_record(cb, *target)) {
                     transition(cb, *aa, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
                     transition(cb, *target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-                    VkImageBlit blit{};
-                    blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-                    blit.srcOffsets[1] = {int32_t(aa->width), int32_t(aa->height), 1};
-                    blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-                    blit.dstOffsets[1] = {int32_t(target->width), int32_t(target->height), 1};
-                    p_vkCmdBlitImage(cb, aa->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target->image,
-                                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
+                    if (aa->format == target->format) {
+                        VkImageCopy copy{};
+                        copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                        copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                        copy.extent = {target->width, target->height, 1};
+                        p_vkCmdCopyImage(cb, aa->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target->image,
+                                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+                    } else {
+                        VkImageBlit blit{};
+                        blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                        blit.srcOffsets[1] = {int32_t(aa->width), int32_t(aa->height), 1};
+                        blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                        blit.dstOffsets[1] = {int32_t(target->width), int32_t(target->height), 1};
+                        p_vkCmdBlitImage(cb, aa->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target->image,
+                                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
+                    }
                     mark_fxaa_applied(cur_frame);
                 }
             }
