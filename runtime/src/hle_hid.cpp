@@ -5,6 +5,7 @@
 #include <atomic>
 #include <deque>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <cstdlib>
 #include <mutex>
@@ -29,6 +30,36 @@ constexpr uint32_t kStyleFullKey = 1u << 0;
 std::atomic<uint32_t> g_supported_style_set{kStyleFullKey};
 uint64_t g_sampling = 0;
 std::atomic<uint64_t> g_last_buttons{0};  // hid_buttons()
+std::atomic<float> g_stick_gyro_yaw{0.0f};
+std::atomic<float> g_stick_gyro_pitch{0.0f};
+
+void update_stick_touch_pointer(PadState& p) {
+    if (!overlay::stick_touch_pointer() || overlay::is_open() || overlay::wants_keyboard() || !(p.buttons & kR)) {
+        g_stick_gyro_yaw.store(0.0f, std::memory_order_relaxed);
+        g_stick_gyro_pitch.store(0.0f, std::memory_order_relaxed);
+        return;
+    }
+    const float sx = float(p.rx) / float(kStickMax);
+    const float sy = float(p.ry) / float(kStickMax);
+    const float mag = std::sqrt(sx * sx + sy * sy);
+    constexpr float kDeadzone = 0.12f;
+    float yaw = 0.0f, pitch = 0.0f;
+    if (mag > kDeadzone) {
+        const float norm = std::clamp((mag - kDeadzone) / (1.0f - kDeadzone), 0.0f, 1.0f);
+        const float sens = float(overlay::stick_touch_sensitivity()) / 100.0f;
+        const float speed = 0.9f * sens * norm * (0.25f + 0.75f * norm);
+        yaw = -(sx / mag) * speed;
+        pitch = (sy / mag) * speed;
+    }
+    g_stick_gyro_yaw.store(yaw, std::memory_order_relaxed);
+    g_stick_gyro_pitch.store(pitch, std::memory_order_relaxed);
+    p.rx = 0;
+    p.ry = 0;
+    if (p.buttons & kStickR) {
+        p.buttons |= kZR;
+        p.buttons &= ~kStickR;
+    }
+}
 
 // Scripted input for automated runs: NX_INPUT="3300:A,3900:A,4200:Down" holds the button for 8 frames from the
 // given presented frame.
@@ -74,6 +105,7 @@ PadState read(unsigned player = 0) {
 #endif  // NX_INPUT_FRAMES / NX_INPUT_REPLAY / NX_INPUT_RECORD (play.cpp)
     // While the in-game menu is open, only the menu receives pad input; the game sees neutral state.
     if (overlay::is_open() || overlay::wants_keyboard()) p = {};
+    if (player == 0) update_stick_touch_pointer(p);
     // Stick directions as buttons, like the hid sysmodule reports them.
     constexpr int32_t t = kStickMax / 2;
     if (p.lx < -t) p.buttons |= kStickLLeft;
@@ -403,8 +435,15 @@ void GetSixAxisSensorStates(CPU& c) {
 
     SixAxisState sa{};
 #if (defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32)
-    if (!overlay::is_open() && !overlay::wants_keyboard()) read_sixaxis(player, sa);
+    if (!overlay::is_open() && !overlay::wants_keyboard() &&
+        !(player == 0 && overlay::stick_touch_pointer()))
+        read_sixaxis(player, sa);
 #endif
+    if (player == 0 && overlay::stick_touch_pointer() && !overlay::is_open() && !overlay::wants_keyboard()) {
+        sa.gyro[2] = g_stick_gyro_yaw.load(std::memory_order_relaxed);
+        sa.gyro[0] = g_stick_gyro_pitch.load(std::memory_order_relaxed);
+        sa.connected = true;
+    }
     for (int i = 0; i < 3; ++i) angle[player][i] += sa.gyro[i] * dt_s;
 
     // Integrate angular velocity (turns/s -> rad/s) via quaternion.
