@@ -390,6 +390,7 @@ GpuImage* image_of(uint64_t guest) {
     if (!capped) try_types(device_types);
     if (img->memory == VK_NULL_HANDLE && last_result == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
         const uint64_t frees_before = gpu_image_memory_stats().frees;
+        evict_unused_textures(req.size + (256ull << 20), 1'000'000'000ull);
         reclaim_reusable_images_now();
         capped = is_capped();
         if (!capped && gpu_image_memory_stats().frees > frees_before) try_types(device_types);

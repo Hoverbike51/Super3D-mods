@@ -13,6 +13,7 @@
 #include <string>
 
 #include "nvn.h"
+#include "nvn_vk.h"
 #include "nvn_ultrawide.h"
 #include "kernel.h"
 #include "platform.h"
@@ -862,6 +863,57 @@ NX_HLE("nvnTextureGetLevels", TextureGetLevels);
 NX_HLE("nvnTextureGetSamples", TextureGetSamples);
 NX_HLE("nvnTextureGetFlags", TextureGetFlags);
 NX_HLE("nvnTextureGetStride", TextureGetStride);
+uint64_t evict_unused_textures(uint64_t target_bytes, uint64_t min_idle_ns) {
+    if (!target_bytes) return 0;
+    const uint64_t now = plat::monotonic_ns();
+    const uint64_t cur_frame = g_frame.load(std::memory_order_relaxed);
+    const uint64_t min_idle_frames = std::max<uint64_t>(60, min_idle_ns / 16'666'667ull);
+    struct Candidate {
+        uint64_t last_sampled;
+        uint64_t bytes;
+        Texture* tex;
+    };
+    std::vector<Candidate> candidates;
+    std::shared_lock lk(objects_lock());
+    candidates.reserve(256);
+    for (auto& [key, obj] : objects()) {
+        auto* t = dynamic_cast<Texture*>(obj.get());
+        if (!t || !t->image || !t->image->image || t->image->allocation_size == 0) continue;
+        if (t->image->texels || t->image->shared_memory) continue;
+        if (t->has_writes.load(std::memory_order_relaxed)) continue;
+        if (!t->memory || !t->pool) continue;
+        const uint64_t sampled = t->last_sampled.load(std::memory_order_relaxed);
+        if (t->image->rendered || t->render_target.load(std::memory_order_relaxed)) {
+            if (clears_pending_image(t->image.get())) continue;
+            const uint64_t rf = t->image->rendered_frame;
+            if (rf && cur_frame <= rf + min_idle_frames) continue;
+            if (sampled && now > sampled && (now - sampled) < min_idle_ns) continue;
+        } else {
+            if (!sampled || now <= sampled || (now - sampled) < min_idle_ns) continue;
+        }
+        candidates.push_back({sampled, t->image->allocation_size, t});
+    }
+    if (candidates.empty()) return 0;
+    std::sort(candidates.begin(), candidates.end(),
+              [](const Candidate& a, const Candidate& b) { return a.last_sampled < b.last_sampled; });
+    uint64_t freed = 0;
+    size_t count = 0;
+    for (const Candidate& c : candidates) {
+        if (freed >= target_bytes) break;
+        if (!c.tex->image) continue;
+        c.tex->alloc_failed = false;
+        std::shared_ptr<GpuImage> dropped = std::move(c.tex->image);
+        if (dropped.use_count() == 1) {
+            retire_gpu_image(std::move(dropped));
+            freed += c.bytes;
+            ++count;
+        }
+    }
+    if (count)
+        log("nvn/vk: VRAM pressure: evicted %zu unused textures (%.1f MiB)", count, double(freed) / (1ull << 20));
+    return freed;
+}
+
 NX_HLE("nvnTextureGetMemoryPool", TextureGetMemoryPool);
 NX_HLE("nvnTextureGetMemoryOffset", TextureGetMemoryOffset);
 NX_HLE("nvnTextureGetStorageSize", TextureGetStorageSize);
