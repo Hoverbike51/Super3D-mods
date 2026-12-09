@@ -92,6 +92,9 @@ bool load_settings(const std::string& path, Settings& s) {
         else if (std::sscanf(l, "left_stick_deadzone=%d", &v) == 1) s.pad_left_deadzones.fill(std::clamp(v, 0, 34));
         else if (std::sscanf(l, "right_stick_deadzone=%d", &v) == 1) s.pad_right_deadzones.fill(std::clamp(v, 0, 34));
         else if (std::sscanf(l, "mouse_camera=%d", &v) == 1) s.mouse_camera = v != 0;
+        else if (std::sscanf(l, "stick_touch_pointer=%d", &v) == 1) s.stick_touch_pointer = v != 0;
+        else if (std::sscanf(l, "stick_touch_sensitivity=%d", &v) == 1)
+            s.stick_touch_sensitivity = std::clamp(v, 25, 300);
         else if (std::sscanf(l, "mouse_sensitivity=%d", &v) == 1) s.mouse_sensitivity = std::clamp(v, 10, 500);
         else if (std::sscanf(l, "mouse_left_action=%d", &v) == 1) s.mouse_left_action = std::clamp(v, 0, 11);
         else if (std::sscanf(l, "mouse_right_action=%d", &v) == 1) s.mouse_right_action = std::clamp(v, 0, 11);
@@ -168,7 +171,9 @@ void save_settings(const std::string& path, const Settings& s) {
       << "\nmemory_limit_gb=" << s.memory_limit_gb << "\nlow_vram_profile=" << s.low_vram_profile
       << "\ndiscord_rpc=" << s.discord_rpc
       << "\nkeyboard_separate=" << s.keyboard_separate
-      << "\nmouse_camera=" << s.mouse_camera << "\nmouse_sensitivity=" << s.mouse_sensitivity
+      << "\nmouse_camera=" << s.mouse_camera << "\nstick_touch_pointer=" << s.stick_touch_pointer
+      << "\nstick_touch_sensitivity=" << s.stick_touch_sensitivity
+      << "\nmouse_sensitivity=" << s.mouse_sensitivity
       << "\nmouse_left_action=" << s.mouse_left_action << "\nmouse_right_action=" << s.mouse_right_action
       << "\ncamera_sensitivity=" << s.camera_sensitivity << "\nfov_scale=" << s.fov_scale
       << "\nwiiu_physics=" << s.wiiu_physics

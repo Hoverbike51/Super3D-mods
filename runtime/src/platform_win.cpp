@@ -443,7 +443,8 @@ static overlay::Settings to_overlay(const PcMenuState& s) {
     o.language = s.language, o.theme = s.theme, o.game_language = s.game_language, o.memory_limit_gb = s.memory_limit_gb;
     o.player_devices = s.player_devices, o.pad_bindings = s.pad_bindings, o.pad_custom_mask = s.pad_custom_mask, o.pad_presets = s.pad_presets;
     o.keyboard_separate = s.keyboard_separate;
-    o.mouse_camera = s.mouse_camera, o.mouse_sensitivity = s.mouse_sensitivity,
+    o.mouse_camera = s.mouse_camera, o.stick_touch_pointer = s.stick_touch_pointer,
+        o.stick_touch_sensitivity = s.stick_touch_sensitivity, o.mouse_sensitivity = s.mouse_sensitivity,
         o.mouse_left_action = s.mouse_left_action, o.mouse_right_action = s.mouse_right_action,
         o.camera_sensitivity = s.camera_sensitivity, o.fov_scale = s.fov_scale, o.wiiu_physics = s.wiiu_physics,
         o.analog_360 = s.analog_360, o.cheat_inf_time = s.cheat_inf_time, o.cheat_999_lives = s.cheat_999_lives,
@@ -479,7 +480,8 @@ static PcMenuState from_overlay(const overlay::Settings& o) {
     s.language = o.language, s.theme = o.theme, s.game_language = o.game_language, s.memory_limit_gb = o.memory_limit_gb;
     s.player_devices = o.player_devices, s.pad_bindings = o.pad_bindings, s.pad_custom_mask = o.pad_custom_mask, s.pad_presets = o.pad_presets;
     s.keyboard_separate = o.keyboard_separate;
-    s.mouse_camera = o.mouse_camera, s.mouse_sensitivity = o.mouse_sensitivity,
+    s.mouse_camera = o.mouse_camera, s.stick_touch_pointer = o.stick_touch_pointer,
+        s.stick_touch_sensitivity = o.stick_touch_sensitivity, s.mouse_sensitivity = o.mouse_sensitivity,
         s.mouse_left_action = o.mouse_left_action, s.mouse_right_action = o.mouse_right_action,
         s.camera_sensitivity = o.camera_sensitivity, s.fov_scale = o.fov_scale, s.wiiu_physics = o.wiiu_physics,
         s.analog_360 = o.analog_360, s.cheat_inf_time = o.cheat_inf_time, s.cheat_999_lives = o.cheat_999_lives,
@@ -626,6 +628,8 @@ static void save_pc_settings() {
          << "\ncamera_sensitivity=" << g_pc_settings.camera_sensitivity
          << "\nfov_scale=" << g_pc_settings.fov_scale
          << "\nmouse_camera=" << g_pc_settings.mouse_camera
+         << "\nstick_touch_pointer=" << g_pc_settings.stick_touch_pointer
+         << "\nstick_touch_sensitivity=" << g_pc_settings.stick_touch_sensitivity
          << "\nmouse_sensitivity=" << g_pc_settings.mouse_sensitivity
          << "\nmouse_left_action=" << g_pc_settings.mouse_left_action
          << "\nmouse_right_action=" << g_pc_settings.mouse_right_action
@@ -734,6 +738,10 @@ static bool parse_pc_settings_file(const std::filesystem::path& ini_path, PcMenu
             state.fov_scale = std::clamp(value, 80, 150);
         else if (std::sscanf(line.c_str(), "mouse_camera=%d", &value) == 1)
             state.mouse_camera = value != 0;
+        else if (std::sscanf(line.c_str(), "stick_touch_pointer=%d", &value) == 1)
+            state.stick_touch_pointer = value != 0;
+        else if (std::sscanf(line.c_str(), "stick_touch_sensitivity=%d", &value) == 1)
+            state.stick_touch_sensitivity = std::clamp(value, 25, 300);
         else if (std::sscanf(line.c_str(), "mouse_sensitivity=%d", &value) == 1)
             state.mouse_sensitivity = std::clamp(value, 10, 500);
         else if (std::sscanf(line.c_str(), "mouse_left_action=%d", &value) == 1)

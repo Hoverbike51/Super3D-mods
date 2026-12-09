@@ -448,6 +448,9 @@ void set_analog_360(bool on) {
     settings_changed(true);
 }
 
+bool stick_touch_pointer() { return g_settings.stick_touch_pointer; }
+int stick_touch_sensitivity() { return std::clamp(g_settings.stick_touch_sensitivity, 25, 300); }
+
 bool cheat_inf_time() { return g_settings.cheat_inf_time && !nextendo::status().enabled; }
 bool cheat_999_lives() { return g_settings.cheat_999_lives && !nextendo::status().enabled; }
 bool cheat_max_green_stars() { return g_settings.cheat_max_green_stars && !nextendo::status().enabled; }

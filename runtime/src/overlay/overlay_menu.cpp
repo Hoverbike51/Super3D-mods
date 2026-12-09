@@ -1634,6 +1634,71 @@ void controls(MenuContext& c, const Labels& l) {
         settings_changed(true);
     if (rows::integer(cam[6], &s.fov_scale, 80, 150, 5, kDefaults.fov_scale, "%d%%", cam[7]))
         settings_changed(true);
+    {
+        static constexpr const char* kStickTouchText[13][4] = {
+            {"Right stick touch pointer",
+             "Hold R and move the Right Stick to control the game's pointer (disables pad gyro), and press R3 to click.",
+             "Stick pointer sensitivity",
+             "Speed of the game pointer when controlled with R + Right Stick."},
+            {"Puntatore touch con stick destro",
+             "Tieni premuto R e muovi lo stick destro per muovere il puntatore del gioco (disattiva il gyro del pad), e premi R3 per cliccare.",
+             "Sensibilità puntatore stick",
+             "Velocità del puntatore del gioco controllato con R + stick destro."},
+            {"Touch-Zeiger mit rechtem Stick",
+             "Halte R gedrückt und bewege den rechten Stick, um den Spielzeiger zu steuern (deaktiviert Pad-Gyro). Drücke R3 zum Klicken.",
+             "Stick-Zeigerempfindlichkeit",
+             "Geschwindigkeit des Spielzeigers bei Steuerung mit R + rechtem Stick."},
+            {"Pointeur tactile au stick droit",
+             "Maintenez R et déplacez le stick droit pour contrôler le pointeur du jeu (désactive le gyro), puis appuyez sur R3 pour cliquer.",
+             "Sensibilité du pointeur au stick",
+             "Vitesse du pointeur du jeu contrôlé avec R + stick droit."},
+            {"Puntero táctil con stick derecho",
+             "Mantén R y mueve el stick derecho para controlar el puntero del juego (desactiva el giroscopio) y pulsa R3 para hacer clic.",
+             "Sensibilidad del puntero con stick",
+             "Velocidad del puntero del juego al controlarlo con R + stick derecho."},
+            {"오른쪽 스틱 터치 포인터",
+             "R을 누른 채 오른쪽 스틱으로 게임 포인터를 움직이고(패드 자이로 비활성화), R3을 눌러 클릭합니다.",
+             "스틱 포인터 감도",
+             "R + 오른쪽 스틱으로 조작할 때 게임 포인터의 이동 속도입니다."},
+            {"右スティックポインター",
+             "Rを押しながら右スティックでゲーム内のポインターを動かし（ジャイロ無効化）、R3でクリックします。",
+             "スティックポインター感度",
+             "R＋右スティックで操作するときのゲーム内ポインターの移動速度です。"},
+            {"مؤشر اللمس بالعصا اليمنى",
+             "اضغط مع الاستمرار على R وحرّك العصا اليمنى لتحريك مؤشر اللعبة (يعطّل جيروسكوب اليد)، واضغط R3 للنقر.",
+             "حساسية مؤشر العصا",
+             "سرعة مؤشر اللعبة عند التحكم به عبر R + العصا اليمنى."},
+            {"Сенсорный курсор правым стиком",
+             "Удерживайте R и двигайте правый стик для управления курсором игры (отключает гироскоп), нажмите R3 для клика.",
+             "Чувствительность курсора стиком",
+             "Скорость курсора игры при управлении через R + правый стик."},
+            {"Sağ çubuk dokunmatik imleç",
+             "Oyun imlecini hareket ettirmek için R'ye basılı tutup sağ çubuğu oynatın (kol jiroskopunu kapatır), tıklamak için R3'e basın.",
+             "Çubuk imleç hassasiyeti",
+             "R + sağ çubuk ile kontrol edilirken oyun imlecinin hızı."},
+            {"Rechterstick-aanraakaanwijzer",
+             "Houd R ingedrukt en beweeg de rechterstick om de spelaanwijzer te besturen (schakelt pad-gyro uit); druk op R3 om te klikken.",
+             "Gevoeligheid stick-aanwijzer",
+             "Snelheid van de spelaanwijzer bij bediening met R + rechterstick."},
+            {"右摇杆触摸指针",
+             "按住 R 并移动右摇杆控制游戏指针（禁用手柄陀螺仪），按下 R3 点击。",
+             "摇杆指针灵敏度",
+             "使用 R + 右摇杆控制游戏指针时的移动速度。"},
+            {"右搖桿觸控指標",
+             "按住 R 並移動右搖桿控制遊戲指標（停用手把陀螺儀），按下 R3 點擊。",
+             "搖桿指標靈敏度",
+             "使用 R + 右搖桿控制遊戲指標時的移動速度。"},
+        };
+        const char* const* st = kStickTouchText[lang];
+        if (rows::toggle(st[0], &s.stick_touch_pointer, kDefaults.stick_touch_pointer, st[1]))
+            settings_changed(true);
+        rows::indent(1);
+        if (!s.stick_touch_pointer) rows::disable_next();
+        if (rows::integer(st[2], &s.stick_touch_sensitivity, 25, 300, 25, kDefaults.stick_touch_sensitivity,
+                          "%d%%", st[3]))
+            settings_changed(true);
+        rows::indent(-1);
+    }
     const auto device_names = plat::controller_names();
     std::array<std::string, 4> device_labels;
     const char* options[7] = {t.automatic, t.none, t.keyboard, nullptr, nullptr, nullptr, nullptr};
@@ -1836,6 +1901,8 @@ void controls(MenuContext& c, const Labels& l) {
         if (rows::action(rlabel, "", kExtraUiText[lang].reset_tab_desc)) {
             s.keyboard_separate = kDefaults.keyboard_separate;
             s.mouse_camera = kDefaults.mouse_camera;
+            s.stick_touch_pointer = kDefaults.stick_touch_pointer;
+            s.stick_touch_sensitivity = kDefaults.stick_touch_sensitivity;
             s.mouse_sensitivity = kDefaults.mouse_sensitivity;
             s.mouse_left_action = kDefaults.mouse_left_action;
             s.mouse_right_action = kDefaults.mouse_right_action;
