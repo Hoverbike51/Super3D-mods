@@ -34,29 +34,72 @@ std::atomic<float> g_stick_gyro_yaw{0.0f};
 std::atomic<float> g_stick_gyro_pitch{0.0f};
 
 void update_stick_touch_pointer(PadState& p) {
-    if (!overlay::stick_touch_pointer() || overlay::is_open() || overlay::wants_keyboard() || !(p.buttons & kR)) {
+    static bool r_was_down = false;
+    static bool r_used_for_pointer = false;
+    static uint64_t r_down_ns = 0;
+    static int r_tap_frames = 0;
+
+    if (!overlay::stick_touch_pointer() || overlay::is_open() || overlay::wants_keyboard()) {
+        g_stick_gyro_yaw.store(0.0f, std::memory_order_relaxed);
+        g_stick_gyro_pitch.store(0.0f, std::memory_order_relaxed);
+        r_was_down = false;
+        r_used_for_pointer = false;
+        r_tap_frames = 0;
+        return;
+    }
+
+    const bool r_down = (p.buttons & kR) != 0;
+    const uint64_t now = monotonic_ns();
+    if (!r_down) {
+        g_stick_gyro_yaw.store(0.0f, std::memory_order_relaxed);
+        g_stick_gyro_pitch.store(0.0f, std::memory_order_relaxed);
+        if (r_was_down && !r_used_for_pointer && now - r_down_ns < 250'000'000ull) r_tap_frames = 3;
+        r_was_down = false;
+        r_used_for_pointer = false;
+        if (r_tap_frames > 0) {
+            p.buttons |= kR;
+            --r_tap_frames;
+        }
+        return;
+    }
+
+    if (!r_was_down) {
+        r_was_down = true;
+        r_used_for_pointer = false;
+        r_down_ns = now;
+        r_tap_frames = 0;
+    }
+
+    // L+R (e.g. character select / controller join) passes R1 through immediately.
+    if (p.buttons & kL) {
+        r_used_for_pointer = true;
         g_stick_gyro_yaw.store(0.0f, std::memory_order_relaxed);
         g_stick_gyro_pitch.store(0.0f, std::memory_order_relaxed);
         return;
     }
+
     const float sx = float(p.rx) / float(kStickMax);
     const float sy = float(p.ry) / float(kStickMax);
     const float mag = std::sqrt(sx * sx + sy * sy);
     constexpr float kDeadzone = 0.12f;
     float yaw = 0.0f, pitch = 0.0f;
     if (mag > kDeadzone) {
+        r_used_for_pointer = true;
         const float norm = std::clamp((mag - kDeadzone) / (1.0f - kDeadzone), 0.0f, 1.0f);
         const float sens = float(overlay::stick_touch_sensitivity()) / 100.0f;
         const float speed = 0.9f * sens * norm * (0.25f + 0.75f * norm);
         yaw = -(sx / mag) * speed;
         pitch = (sy / mag) * speed;
     }
+    if (now - r_down_ns >= 250'000'000ull) r_used_for_pointer = true;
     g_stick_gyro_yaw.store(yaw, std::memory_order_relaxed);
     g_stick_gyro_pitch.store(pitch, std::memory_order_relaxed);
     p.rx = 0;
     p.ry = 0;
+    p.buttons &= ~kR;
     if (p.buttons & kStickR) {
-        p.buttons |= kZR;
+        r_used_for_pointer = true;
+        p.buttons |= kR;
         p.buttons &= ~kStickR;
     }
 }
@@ -439,7 +482,9 @@ void GetSixAxisSensorStates(CPU& c) {
         !(player == 0 && overlay::stick_touch_pointer()))
         read_sixaxis(player, sa);
 #endif
-    if (player == 0 && overlay::stick_touch_pointer() && !overlay::is_open() && !overlay::wants_keyboard()) {
+    const bool stick_ptr = player == 0 && overlay::stick_touch_pointer() && !overlay::is_open() && !overlay::wants_keyboard();
+    if (stick_ptr) {
+        sa.accel[2] = -1.0f;
         sa.gyro[2] = g_stick_gyro_yaw.load(std::memory_order_relaxed);
         sa.gyro[0] = g_stick_gyro_pitch.load(std::memory_order_relaxed);
         sa.connected = true;
@@ -464,7 +509,7 @@ void GetSixAxisSensorStates(CPU& c) {
 
     // Complementary filter: gently align sensor-local gravity (-Z) with measured accel.
     const float alen = std::sqrt(sa.accel[0] * sa.accel[0] + sa.accel[1] * sa.accel[1] + sa.accel[2] * sa.accel[2]);
-    if (alen > 0.5f && alen < 1.5f) {
+    if (!stick_ptr && alen > 0.5f && alen < 1.5f) {
         // Measured up vector in sensor frame = -accel / alen; world up = (0, 0, 1).
         const float ux = -sa.accel[0] / alen;
         const float uy = -sa.accel[1] / alen;

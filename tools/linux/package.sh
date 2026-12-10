@@ -65,7 +65,7 @@ S=$T/sysroot
 for pkg in libc6-dev linux-libc-dev libstdc++-$GCCV-dev libgcc-$GCCV-dev libc6 libstdc++6 libgcc-s1; do
     dpkg -L "$pkg" | while read -r f; do
         [ -f "$f" ] || [ -L "$f" ] || continue
-        case $f in /usr/share/*|/etc/*|/usr/lib/x86_64-linux-gnu/gconv/*|/sbin/*|/usr/bin/*|/usr/sbin/*) continue ;; esac
+        case $f in /usr/share/*|/etc/*|/usr/lib/x86_64-linux-gnu/gconv/*|/sbin/*|/usr/bin/*|/usr/sbin/*|/usr/include/linux/netfilter*) continue ;; esac
         mkdir -p "$S$(dirname "$f")" && cp -L "$f" "$S$f" 2>/dev/null || true
     done
 done
