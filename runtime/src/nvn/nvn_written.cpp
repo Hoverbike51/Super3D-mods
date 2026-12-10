@@ -221,7 +221,65 @@ bool written_indirect(VkCommandBuffer cb, const uint8_t* p) {
     return true;
 }
 
+static uint64_t dynamic_vertex_used_size(const ShaderInfo* vs, uint32_t stream, bool indexed, const Cmd& c,
+                                         const uint8_t* idx_p, uint32_t idx_count, VkIndexType idx_type,
+                                         uint64_t bound_size) {
+    if (bound_size <= 4096 || stream >= g_state.streams.size()) return bound_size;
+    const VertexStream& st = g_state.streams[stream];
+    if (!st.stride) return bound_size;
+    uint64_t max_attr_end = st.stride;
+    for (const ShaderIo& io : vs->refl.inputs) {
+        if (io.location < g_state.attribs.size() && g_state.attribs[io.location].stream == stream) {
+            max_attr_end = std::max<uint64_t>(max_attr_end, uint64_t(g_state.attribs[io.location].offset) + 32);
+        }
+    }
+    uint64_t n_elems = 0;
+    if (st.divisor > 0) {
+        const uint64_t inst = uint64_t(std::max(1, c.i[3]));
+        n_elems = uint64_t(uint32_t(c.i[2])) + (inst + st.divisor - 1) / st.divisor;
+    } else if (!indexed) {
+        n_elems = uint64_t(uint32_t(c.i[0])) + uint64_t(uint32_t(c.i[1]));
+    } else if (idx_p && idx_count > 0 && idx_count <= 65536 &&
+               !written_overlaps(idx_p, uint64_t(idx_count) * index_size(c.mask))) {
+        uint32_t max_idx = 0;
+        bool has_valid = false;
+        if (idx_type == VK_INDEX_TYPE_UINT16) {
+            const auto* idx = reinterpret_cast<const uint16_t*>(idx_p);
+            for (uint32_t k = 0; k < idx_count; ++k) {
+                if (idx[k] == 0xFFFFu) continue;
+                if (!has_valid || idx[k] > max_idx) { max_idx = idx[k]; has_valid = true; }
+            }
+        } else if (idx_type == VK_INDEX_TYPE_UINT32) {
+            const auto* idx = reinterpret_cast<const uint32_t*>(idx_p);
+            for (uint32_t k = 0; k < idx_count; ++k) {
+                if (idx[k] == 0xFFFFFFFFu) continue;
+                if (!has_valid || idx[k] > max_idx) { max_idx = idx[k]; has_valid = true; }
+            }
+        } else {
+            for (uint32_t k = 0; k < idx_count; ++k) {
+                if (idx_p[k] == 0xFFu) continue;
+                if (!has_valid || idx_p[k] > max_idx) { max_idx = idx_p[k]; has_valid = true; }
+            }
+        }
+        if (!has_valid) return bound_size;
+        const int64_t end_v = int64_t(c.i[1]) + int64_t(max_idx) + 1;
+        if (end_v <= 0) return bound_size;
+        n_elems = uint64_t(end_v);
+    }
+    if (!n_elems) return bound_size;
+    const uint64_t used = n_elems * uint64_t(st.stride) + max_attr_end;
+    return std::min(bound_size, used);
+}
+
 bool draw_inputs(VkCommandBuffer cb, const ShaderInfo* vs, bool indexed, const Cmd& c, DrawInputs& in) {
+    const uint32_t idx_count = indexed ? uint32_t(c.i[0]) : 0;
+    PoolSlice idx_slice{};
+    const uint8_t* idx_p = nullptr;
+    if (indexed) {
+        idx_p = guest_bytes_pool(c.a[0], &idx_slice);
+        if (!idx_p) return false;
+        in.index_type = vk_index_type(c.mask);
+    }
     // Vertex buffers: the bound ranges of the streams the vertex shader reads (the pipeline declares no others).
     for (const ShaderIo& io : vs->refl.inputs)
         if (io.location < g_state.attribs.size() && g_state.attribs[io.location].stream < 15)
@@ -235,15 +293,20 @@ bool draw_inputs(VkCommandBuffer cb, const ShaderInfo* vs, bool indexed, const C
         in.vertex_size[s] = size;
         uint64_t padded = std::max<uint64_t>((size + 15) & ~15ull, 16);
         if (!written_read(cb, p, size, padded, 16, in.vertex[s]) &&
-            !static_buf_upload(cb, p, size, padded, 16, slice, in.vertex[s]))
+            !static_buf_upload(cb, p, size, padded, 16, slice, in.vertex[s])) {
+            const uint64_t used_sz = p ? dynamic_vertex_used_size(vs, s, indexed, c, idx_p, idx_count, in.index_type, size) : 0;
+            if (used_sz < size) {
+                size = used_sz;
+                in.vertex_size[s] = size;
+                padded = std::max<uint64_t>((size + 15) & ~15ull, 16);
+            }
             in.vertex[s] = dedup_upload(p, size, padded, 16);
+        }
     }
     if (!indexed) return true;
-    uint32_t count = uint32_t(c.i[0]);
-    PoolSlice slice{};
-    const uint8_t* p = guest_bytes_pool(c.a[0], &slice);
-    if (!p) return false;
-    in.index_type = vk_index_type(c.mask);
+    uint32_t count = idx_count;
+    const PoolSlice& slice = idx_slice;
+    const uint8_t* p = idx_p;
     if (in.index_type == VK_INDEX_TYPE_UINT8_EXT) {
         // 8-bit indices: Metal has none, and MoltenVK converts them on the GPU at every draw (that was most of the
         // frame's GPU time), so they are widened here, from guest memory (a dispatch writing them is only logged).

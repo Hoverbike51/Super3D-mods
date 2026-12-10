@@ -30,8 +30,8 @@ namespace {
 // NX_STATIC_BUF_CACHE=0 disables it (bisecting / A-B benchmarking).
 constexpr uint64_t kStaticSlabSize = 16ull << 20;  // 16 MiB per DEVICE_LOCAL slab
 constexpr uint32_t kStaticMaxSlabs = 16;           // 256 MiB max VRAM budget
-constexpr uint32_t kStaticTableSize = 32768;
-constexpr uint32_t kStaticPageBuckets = 8192;
+constexpr uint32_t kStaticTableSize = 65536;
+constexpr uint32_t kStaticPageBuckets = 16384;
 
 struct StaticSlab {
     VkBuffer buffer = VK_NULL_HANDLE;
@@ -256,8 +256,8 @@ struct Entry {
     Upload upload;
 };
 
-constexpr uint32_t kTableSize = 16384;
-constexpr uint32_t kPageBuckets = 4096;
+constexpr uint32_t kTableSize = 65536;
+constexpr uint32_t kPageBuckets = 16384;
 
 struct Slot {
     const uint8_t* p = nullptr;
@@ -321,9 +321,13 @@ Upload dedup_upload(const uint8_t* p, uint64_t size, uint64_t padded, uint64_t a
                 continue;
             }
             if (s.p == p) {
-                if (s.entry.size == size && s.entry.padded >= padded && s.entry.upload.offset % align == 0) {
+                if (s.entry.size >= size && s.entry.padded >= padded && s.entry.upload.offset % align == 0) {
                     g_saved += padded;
                     return s.entry.upload;
+                }
+                if (s.entry.size >= size) {
+                    target_idx = idx;
+                    break;
                 }
                 target_idx = idx;
                 break;
